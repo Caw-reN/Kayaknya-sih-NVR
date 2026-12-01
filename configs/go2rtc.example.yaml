@@ -1,0 +1,17 @@
+api:
+  listen: ":1984"
+  origin: "*"
+
+rtsp:
+  listen: ":8554"
+
+webrtc:
+  listen: ":8555"
+
+streams:
+  # Streams are automatically generated and synced by LiteNVR into configs/go2rtc.yaml
+  # Example:
+  # cam_1_main:
+  #   - rtsp://username:password@192.168.1.64:554/Streaming/Channels/101
+  # cam_1_sub:
+  #   - rtsp://username:password@192.168.1.64:554/Streaming/Channels/102

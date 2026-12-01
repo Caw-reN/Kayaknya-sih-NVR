@@ -1,0 +1,32 @@
+services:
+  go2rtc:
+    image: alexxit/go2rtc:latest
+    container_name: litenvr-go2rtc
+    restart: unless-stopped
+    ports:
+      - "1984:1984"
+      - "8554:8554"
+      - "8555:8555/tcp"
+      - "8555:8555/udp"
+    volumes:
+      - ./configs:/config
+    command: ["-config", "/config/go2rtc.yaml"]
+
+  nvr:
+    build: .
+    container_name: litenvr-server
+    restart: unless-stopped
+    depends_on:
+      - go2rtc
+    ports:
+      - "8080:8080"
+    environment:
+      - NVR_PORT=8080
+      - NVR_GO2RTC_URL=http://go2rtc:1984
+      - NVR_SEGMENT_MINUTES=5
+      - NVR_JWT_SECRET=change-this-secret-in-production
+    volumes:
+      - ./data:/app/data
+      - ./storage:/app/storage
+      - ./configs:/app/configs
+

@@ -1,0 +1,31 @@
+# Binaries & Build Outputs (root-anchored so cmd/nvr/ is tracked)
+/nvr
+/nvr.exe
+/bin/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Runtime Data, SQLite DB & Video Recordings (root-anchored so internal/storage/ is tracked)
+/data/
+/storage/
+*.db
+*.db-shm
+*.db-wal
+*.mp4
+
+# Generated Runtime Configs (may contain RTSP credentials)
+/configs/go2rtc.yaml
+.env
+.env.*
+
+# Frontend Dependencies & Build Output
+/web/node_modules/
+/web/dist/
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
