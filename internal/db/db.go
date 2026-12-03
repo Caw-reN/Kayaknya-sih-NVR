@@ -60,6 +60,20 @@ type MotionEvent struct {
 	Intensity float64   `json:"intensity"`
 }
 
+type BackupJob struct {
+	ID           int64     `json:"id"`
+	CameraID     int64     `json:"camera_id"`
+	CameraName   string    `json:"camera_name"`
+	WindowStart  time.Time `json:"window_start"`
+	WindowEnd    time.Time `json:"window_end"`
+	RemotePath   string    `json:"remote_path"`
+	FileSize     int64     `json:"file_size"`
+	SegmentCount int       `json:"segment_count"`
+	Status       string    `json:"status"`
+	ErrorMsg     string    `json:"error_msg"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
 func Open(dbPath string) (*DB, error) {
 	conn, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
 	if err != nil {
@@ -131,6 +145,27 @@ func (d *DB) migrate() error {
 		FOREIGN KEY(camera_id) REFERENCES cameras(id) ON DELETE CASCADE
 	);
 	CREATE INDEX IF NOT EXISTS idx_motion_cam_time ON motion_events(camera_id, start_time, end_time);
+
+	CREATE TABLE IF NOT EXISTS system_settings (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	);
+
+	CREATE TABLE IF NOT EXISTS backup_jobs (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		camera_id INTEGER NOT NULL,
+		camera_name TEXT NOT NULL DEFAULT '',
+		window_start DATETIME NOT NULL,
+		window_end DATETIME NOT NULL,
+		remote_path TEXT NOT NULL DEFAULT '',
+		file_size INTEGER NOT NULL DEFAULT 0,
+		segment_count INTEGER NOT NULL DEFAULT 0,
+		status TEXT NOT NULL DEFAULT 'uploaded',
+		error_msg TEXT NOT NULL DEFAULT '',
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		UNIQUE(camera_id, window_start, window_end)
+	);
+	CREATE INDEX IF NOT EXISTS idx_backup_jobs_status_time ON backup_jobs(status, window_start);
 	`
 	_, err := d.Conn.Exec(schema)
 	return err
@@ -386,6 +421,15 @@ func (d *DB) DeleteSegmentByID(id int64) error {
 	return err
 }
 
+func (d *DB) GetTotalRecordingBytes() uint64 {
+	var total int64
+	_ = d.Conn.QueryRow("SELECT COALESCE(SUM(size_bytes), 0) FROM recording_segments").Scan(&total)
+	if total < 0 {
+		return 0
+	}
+	return uint64(total)
+}
+
 func (d *DB) ListExpiredSegments(cameraID int64, cutoff time.Time) ([]RecordingSegment, error) {
 	rows, err := d.Conn.Query(`
 		SELECT id, camera_id, file_path, start_time, end_time, duration_sec, size_bytes
@@ -448,6 +492,120 @@ func (d *DB) ListMotionEventsByDate(cameraID int64, dayStart, dayEnd time.Time) 
 func (d *DB) DeleteExpiredMotionEvents(cameraID int64, cutoff time.Time) error {
 	_, err := d.Conn.Exec("DELETE FROM motion_events WHERE camera_id = ? AND end_time < ?", cameraID, cutoff.UTC())
 	return err
+}
+
+// System Settings Queries
+func (d *DB) GetSetting(key string) (string, error) {
+	var val string
+	err := d.Conn.QueryRow("SELECT value FROM system_settings WHERE key = ?", key).Scan(&val)
+	return val, err
+}
+
+func (d *DB) SetSetting(key, value string) error {
+	_, err := d.Conn.Exec(`
+		INSERT INTO system_settings (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		key, value,
+	)
+	return err
+}
+
+// Backup Job Queries
+func (d *DB) ListSegmentsStartingInRange(cameraID int64, start, end time.Time) ([]RecordingSegment, error) {
+	rows, err := d.Conn.Query(`
+		SELECT id, camera_id, file_path, start_time, end_time, duration_sec, size_bytes
+		FROM recording_segments
+		WHERE camera_id = ? AND start_time >= ? AND start_time < ?
+		ORDER BY start_time ASC`,
+		cameraID, start.UTC(), end.UTC(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	segments := []RecordingSegment{}
+	for rows.Next() {
+		var s RecordingSegment
+		if err := rows.Scan(&s.ID, &s.CameraID, &s.FilePath, &s.StartTime, &s.EndTime, &s.DurationSec, &s.SizeBytes); err != nil {
+			return nil, err
+		}
+		segments = append(segments, s)
+	}
+	return segments, nil
+}
+
+func (d *DB) HasUploadedBackupWindow(cameraID int64, windowStart, windowEnd time.Time) bool {
+	var count int
+	err := d.Conn.QueryRow(`
+		SELECT COUNT(*) FROM backup_jobs
+		WHERE camera_id = ? AND window_start = ? AND window_end = ? AND status = 'uploaded'`,
+		cameraID, windowStart.UTC(), windowEnd.UTC(),
+	).Scan(&count)
+	return err == nil && count > 0
+}
+
+func (d *DB) UpsertBackupJob(job *BackupJob) error {
+	_, err := d.Conn.Exec(`
+		INSERT INTO backup_jobs (camera_id, camera_name, window_start, window_end, remote_path, file_size, segment_count, status, error_msg, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT(camera_id, window_start, window_end) DO UPDATE SET
+			camera_name = excluded.camera_name,
+			remote_path = excluded.remote_path,
+			file_size = excluded.file_size,
+			segment_count = excluded.segment_count,
+			status = excluded.status,
+			error_msg = excluded.error_msg,
+			created_at = CURRENT_TIMESTAMP`,
+		job.CameraID, job.CameraName, job.WindowStart.UTC(), job.WindowEnd.UTC(),
+		job.RemotePath, job.FileSize, job.SegmentCount, job.Status, job.ErrorMsg,
+	)
+	return err
+}
+
+func (d *DB) ListRecentBackupJobs(limit int) ([]BackupJob, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := d.Conn.Query(`
+		SELECT id, camera_id, camera_name, window_start, window_end, remote_path, file_size, segment_count, status, error_msg, created_at
+		FROM backup_jobs
+		ORDER BY created_at DESC, id DESC
+		LIMIT ?`, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	jobs := []BackupJob{}
+	for rows.Next() {
+		var j BackupJob
+		if err := rows.Scan(
+			&j.ID, &j.CameraID, &j.CameraName, &j.WindowStart, &j.WindowEnd,
+			&j.RemotePath, &j.FileSize, &j.SegmentCount, &j.Status, &j.ErrorMsg, &j.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, nil
+}
+
+func (d *DB) GetBackupSummary() (int, int64) {
+	var files int
+	var bytes int64
+	_ = d.Conn.QueryRow(`
+		SELECT COUNT(*), COALESCE(SUM(file_size), 0)
+		FROM backup_jobs WHERE status = 'uploaded'`,
+	).Scan(&files, &bytes)
+	return files, bytes
+}
+
+func (d *DB) DeleteOldBackupJobs(cutoff time.Time) (int64, error) {
+	res, err := d.Conn.Exec(`DELETE FROM backup_jobs WHERE window_end < ?`, cutoff.UTC())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 func boolToInt(b bool) int {

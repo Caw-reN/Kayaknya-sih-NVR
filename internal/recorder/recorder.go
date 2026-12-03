@@ -132,12 +132,10 @@ func (m *Manager) runCameraRecorder(ctx context.Context, cam db.Camera) {
 
 		startTime := time.Now()
 		dateFolder := startTime.Format("2006-01-02")
-		camDir := filepath.Join(m.cfg.StoragePath, fmt.Sprintf("cam_%d", cam.ID), dateFolder)
+		camDir := filepath.Join(m.cfg.GetStoragePath(), fmt.Sprintf("cam_%d", cam.ID), dateFolder)
 		_ = os.MkdirAll(camDir, 0755)
 		fileName := fmt.Sprintf("%s.mp4", startTime.Format("15-04-05"))
 		filePath := filepath.Join(camDir, fileName)
-
-		_ = m.db.UpdateCameraStatus(cam.ID, "recording")
 
 		var segID int64
 		var recErr error
@@ -170,6 +168,8 @@ func (m *Manager) runCameraRecorder(ctx context.Context, cam db.Camera) {
 				_ = m.db.DeleteSegmentByID(segID)
 			}
 			_ = os.Remove(filePath)
+			// Camera RTSP was reachable, but recording failed (e.g., go2rtc restarting) — don't falsely show REC 24/7
+			_ = m.db.UpdateCameraStatus(cam.ID, "online")
 			if recErr != nil && ctx.Err() == nil {
 				log.Printf("[recorder] cam %d segment recording retry: %v", cam.ID, recErr)
 			}
@@ -246,6 +246,7 @@ func (m *Manager) recordWithGo2RTCLive(
 				if err := m.db.InsertSegment(seg); err == nil {
 					segID = seg.ID
 					lastDBUpdate = now
+					_ = m.db.UpdateCameraStatus(cam.ID, "recording")
 				}
 			} else if segID > 0 && now.Sub(lastDBUpdate) >= 3*time.Second {
 				_ = m.db.UpdateSegmentProgress(segID, now, now.Sub(startTime).Seconds(), totalBytes)
@@ -321,6 +322,7 @@ func (m *Manager) recordWithFFmpegLive(
 					}
 					if iErr := m.db.InsertSegment(seg); iErr == nil {
 						segID = seg.ID
+						_ = m.db.UpdateCameraStatus(cam.ID, "recording")
 					}
 				} else {
 					_ = m.db.UpdateSegmentProgress(segID, now, now.Sub(startTime).Seconds(), info.Size())

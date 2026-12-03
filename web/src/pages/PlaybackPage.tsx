@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Calendar,
   Camera as CameraIcon,
   Download,
   FastForward,
@@ -14,7 +13,10 @@ import {
   Volume2,
   VolumeX,
   Maximize2,
+  Minimize2,
   Repeat,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   apiFetch,
@@ -25,8 +27,14 @@ import {
   RecordingSegment,
   TimelineResponse,
 } from '../api';
-import { Timeline24h } from '../components/Timeline24h';
-import { Dropdown } from '../components/Dropdown';
+import { Timeline24h } from '@/components/Timeline24h';
+import { Dropdown } from '@/components/Dropdown';
+import { DatePicker } from '@/components/DatePicker';
+import { DownloadDialog } from '@/components/DownloadDialog';
+import { Card } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { useVideoZoom } from '@/hooks/useVideoZoom';
 
 interface PlaybackPageProps {
   cameras: Camera[];
@@ -39,7 +47,7 @@ interface PendingSeek {
   shouldPlay: boolean;
 }
 
-const SPEED_OPTIONS = [1, 2, 4, 8, 16];
+const SPEED_OPTIONS = [0.5, 1, 2, 4, 8, 16];
 
 export const PlaybackPage: React.FC<PlaybackPageProps> = ({ cameras, isAdmin }) => {
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -47,6 +55,16 @@ export const PlaybackPage: React.FC<PlaybackPageProps> = ({ cameras, isAdmin }) 
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [segments, setSegments] = useState<RecordingSegment[]>([]);
   const [motionEvents, setMotionEvents] = useState<MotionEvent[]>([]);
+
+  // Sort motion markers so the latest event is always at the top
+  const sortedMotionEvents = useMemo(
+    () =>
+      [...motionEvents].sort((a, b) => {
+        const diff = new Date(b.start_time).getTime() - new Date(a.start_time).getTime();
+        return diff !== 0 ? diff : b.id - a.id;
+      }),
+    [motionEvents]
+  );
 
   // Dual-slot video architecture for zero-gap seamless continuous playback across segments
   const [slotSegments, setSlotSegments] = useState<[RecordingSegment | null, RecordingSegment | null]>([
@@ -62,18 +80,32 @@ export const PlaybackPage: React.FC<PlaybackPageProps> = ({ cameras, isAdmin }) 
   const [loading, setLoading] = useState<boolean>(false);
   const [videoFileMissing, setVideoFileMissing] = useState<boolean>(false);
   const [transitionNotice, setTransitionNotice] = useState<string>('');
+  const [seekToast, setSeekToast] = useState<string>('');
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [fsControlsVisible, setFsControlsVisible] = useState<boolean>(true);
+  const [showDownloadDialog, setShowDownloadDialog] = useState<boolean>(false);
 
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
   const videoRefs = useRef<[HTMLVideoElement | null, HTMLVideoElement | null]>([null, null]);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Synced refs to avoid stale closures inside media event handlers
+  const zoomCtrl = useVideoZoom({
+    minZoom: 1,
+    maxZoom: 8,
+    allowPlainWheel: true,
+  });
+  const fsHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seekToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isHoveringFsDockRef = useRef<boolean>(false);
+
+  // Synced refs to avoid stale closures inside media & keyboard event handlers
   const segmentsRef = useRef<RecordingSegment[]>([]);
   const slotSegmentsRef = useRef<[RecordingSegment | null, RecordingSegment | null]>([null, null]);
   const activeSlotRef = useRef<0 | 1>(0);
   const isPlayingRef = useRef<boolean>(false);
   const playbackSpeedRef = useRef<number>(1);
   const mutedRef = useRef<boolean>(false);
+  const currentSecOfDayRef = useRef<number>(8 * 3600);
   const pendingSeekRef = useRef<[PendingSeek | null, PendingSeek | null]>([null, null]);
 
   segmentsRef.current = segments;
@@ -82,6 +114,7 @@ export const PlaybackPage: React.FC<PlaybackPageProps> = ({ cameras, isAdmin }) 
   isPlayingRef.current = isPlaying;
   playbackSpeedRef.current = playbackSpeed;
   mutedRef.current = muted;
+  currentSecOfDayRef.current = currentSecOfDay;
 
   const activeSegment = slotSegments[activeSlot];
   const activeSegIndex = activeSegment
@@ -189,6 +222,7 @@ export const PlaybackPage: React.FC<PlaybackPageProps> = ({ cameras, isAdmin }) 
     setIsPlaying(false);
     setSlotSegments([null, null]);
     setActiveSlot(0);
+    zoomCtrl.resetZoom();
     loadTimeline(false);
     const interval = setInterval(() => loadTimeline(true), 5000);
     return () => clearInterval(interval);
@@ -449,8 +483,81 @@ export const PlaybackPage: React.FC<PlaybackPageProps> = ({ cameras, isAdmin }) 
   };
 
   const handleSkipSeconds = (deltaSec: number) => {
-    seekToSecondOfDay(currentSecOfDay + deltaSec, isPlaying);
+    const nextSec = currentSecOfDayRef.current + deltaSec;
+    seekToSecondOfDay(nextSec, isPlayingRef.current);
+
+    if (seekToastTimerRef.current) clearTimeout(seekToastTimerRef.current);
+    setSeekToast(deltaSec < 0 ? `« ${deltaSec} detik` : `+${deltaSec} detik »`);
+    seekToastTimerRef.current = setTimeout(() => setSeekToast(''), 900);
   };
+
+  // Sync fullscreen state with browser fullscreenchange event
+  useEffect(() => {
+    const onFsChange = () => {
+      const active = document.fullscreenElement === playerContainerRef.current;
+      setIsFullscreen(active);
+      setFsControlsVisible(true);
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // Show Full Screen HUD controls on mouse move and auto-hide after 3s of inactivity
+  const bumpFullscreenControls = () => {
+    if (!isFullscreen) return;
+    setFsControlsVisible(true);
+    if (fsHideTimerRef.current) clearTimeout(fsHideTimerRef.current);
+    fsHideTimerRef.current = setTimeout(() => {
+      if (!isHoveringFsDockRef.current) {
+        setFsControlsVisible(false);
+      }
+    }, 3000);
+  };
+
+  // Keyboard shortcuts: ArrowLeft (-10s / Shift -30s), ArrowRight (+10s / Shift +30s), Space (Play/Pause)
+  const keyActionsRef = useRef({
+    skip: handleSkipSeconds,
+    togglePlay: handleTogglePlayPause,
+    bumpFs: bumpFullscreenControls,
+  });
+  keyActionsRef.current = {
+    skip: handleSkipSeconds,
+    togglePlay: handleTogglePlayPause,
+    bumpFs: bumpFullscreenControls,
+  };
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (segmentsRef.current.length === 0) return;
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        keyActionsRef.current.skip(e.shiftKey ? -30 : -10);
+        keyActionsRef.current.bumpFs();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        keyActionsRef.current.skip(e.shiftKey ? 30 : 10);
+        keyActionsRef.current.bumpFs();
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        keyActionsRef.current.togglePlay();
+        keyActionsRef.current.bumpFs();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   const handleJumpToMotion = (ev: MotionEvent) => {
     const dayStartMs = new Date(`${selectedDate}T00:00:00`).getTime();
@@ -489,10 +596,11 @@ export const PlaybackPage: React.FC<PlaybackPageProps> = ({ cameras, isAdmin }) 
   };
 
   const handleDownloadMP4 = () => {
-    if (!activeSegment) return;
-    const token = getToken() || '';
-    const url = `/api/playback/video/${activeSegment.id}?download=1&token=${encodeURIComponent(token)}`;
-    window.open(url, '_blank');
+    if (segments.length === 0) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+    setShowDownloadDialog(true);
   };
 
   const handleSeedDemo = async () => {
@@ -523,96 +631,125 @@ export const PlaybackPage: React.FC<PlaybackPageProps> = ({ cameras, isAdmin }) 
   return (
     <div className="space-y-5">
       {/* Top Filter Bar: Camera Selector, Date Picker, Speed, Snapshot & Download */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200/90 rounded-2xl px-5 py-3.5 shadow-xs">
-        <div className="flex flex-wrap items-center gap-3">
+      <Card className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-3.5 sm:px-5 sm:py-3.5">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3">
           <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-blue-50 flex items-center justify-center">
-              <Film className="w-4 h-4 text-blue-600" />
+            <div className="w-8 h-8 rounded-lg bg-accent flex items-center justify-center shrink-0">
+              <Film className="w-4 h-4 text-primary" />
             </div>
-            <h2 className="text-base font-bold text-slate-900">Playback & Timeline 24 Jam</h2>
+            <h2 className="text-sm sm:text-base font-bold text-foreground">
+              Playback &amp; Timeline 24 Jam
+            </h2>
           </div>
 
-          <Dropdown
-            value={String(selectedCamId)}
-            onChange={(val) => setSelectedCamId(Number(val))}
-            placeholder="Belum ada kamera"
-            icon={<CameraIcon className="w-3.5 h-3.5" />}
-            className="min-w-[210px]"
-            disabled={cameras.length === 0}
-            options={cameras.map((cam) => ({
-              value: String(cam.id),
-              label: cam.name,
-              sublabel: `${cam.ip_address || 'RTSP'} • ${cam.status.toUpperCase()}`,
-            }))}
-          />
+          <div className="grid grid-cols-2 sm:flex items-center gap-2">
+            <Dropdown
+              value={String(selectedCamId)}
+              onChange={(val) => setSelectedCamId(Number(val))}
+              placeholder="Belum ada kamera"
+              icon={<CameraIcon className="w-3.5 h-3.5" />}
+              className="w-full sm:w-[200px]"
+              disabled={cameras.length === 0}
+              options={cameras.map((cam) => ({
+                value: String(cam.id),
+                label: cam.name,
+                sublabel: `${cam.ip_address || 'RTSP'} • ${cam.status.toUpperCase()}`,
+              }))}
+            />
 
-          <div className="relative flex items-center">
-            <Calendar className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
-            <input
-              type="date"
+            <DatePicker
               value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className="pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:bg-white focus:border-blue-600"
+              onChange={setSelectedDate}
+              className="w-full sm:w-auto"
             />
           </div>
         </div>
 
         {/* Speed Controller (1x, 2x, 4x, 8x, 16x) + Export Actions */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex items-center bg-slate-100 border border-slate-200/80 rounded-xl p-1">
-            <span className="text-[11px] text-slate-500 font-medium px-2 flex items-center gap-1">
-              <FastForward className="w-3.5 h-3.5 text-blue-600" />
-              Speed:
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+          <div className="inline-flex items-center justify-between sm:justify-start bg-secondary border border-border/80 rounded-xl p-1 gap-0.5 overflow-x-auto">
+            <span className="text-[11px] text-muted-foreground font-medium px-2 flex items-center gap-1 shrink-0">
+              <FastForward className="w-3.5 h-3.5 text-primary" />
+              <span className="hidden sm:inline">Speed:</span>
             </span>
-            {SPEED_OPTIONS.map((spd) => (
-              <button
-                key={spd}
-                type="button"
-                onClick={() => setPlaybackSpeed(spd)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition-all ${
-                  playbackSpeed === spd
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {spd}x
-              </button>
-            ))}
+            <div className="flex items-center gap-0.5">
+              {SPEED_OPTIONS.map((spd) => (
+                <Button
+                  key={spd}
+                  type="button"
+                  variant={playbackSpeed === spd ? 'default' : 'ghost'}
+                  size="sm"
+                  onClick={() => setPlaybackSpeed(spd)}
+                  className="h-7 px-2 sm:px-2.5 rounded-lg font-mono"
+                >
+                  {spd}x
+                </Button>
+              ))}
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleTakeSnapshot}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-semibold transition-colors"
-            title="Simpan Snapshot Gambar (PNG) dari frame saat ini"
-          >
-            <CameraIcon className="w-4 h-4 text-blue-600" />
-            Snapshot
-          </button>
+          <div className="grid grid-cols-2 sm:flex items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={handleTakeSnapshot}
+              className="w-full sm:w-auto"
+              title="Simpan Snapshot Gambar (PNG) dari frame saat ini"
+            >
+              <CameraIcon className="w-4 h-4 text-primary" />
+              Snapshot
+            </Button>
 
-          <button
-            type="button"
-            disabled={!activeSegment || videoFileMissing}
-            onClick={handleDownloadMP4}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-semibold shadow-sm shadow-blue-600/20 transition-all"
-            title="Unduh klip MP4 pada posisi waktu saat ini"
-          >
-            <Download className="w-4 h-4" />
-            Download Klip MP4
-          </button>
+            <Button
+              type="button"
+              disabled={segments.length === 0}
+              onClick={handleDownloadMP4}
+              className="w-full sm:w-auto"
+              title="Pilih rentang waktu (per bagian) atau download rekaman full hari ini"
+            >
+              <Download className="w-4 h-4" />
+              Download MP4
+            </Button>
+          </div>
         </div>
-      </div>
+      </Card>
 
-      {/* Main Viewport + Motion Events Jump List */}
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-5">
+      {/* Main Viewport + Timeline + Motion Events (Mobile: Video -> Timeline -> Marker; Desktop: Video+Marker -> Timeline) */}
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 lg:gap-5">
         {/* Dual-Buffer Seamless Continuous Video Player */}
         <div
           ref={playerContainerRef}
-          className="lg:col-span-3 bg-white border border-slate-200/90 rounded-2xl overflow-hidden flex flex-col shadow-xs"
+          onMouseMove={bumpFullscreenControls}
+          onTouchStart={bumpFullscreenControls}
+          className={
+            isFullscreen
+              ? 'relative w-screen h-screen bg-black flex flex-col justify-center overflow-hidden select-none'
+              : 'order-1 lg:order-1 lg:col-span-3 bg-white border border-slate-200/90 rounded-2xl overflow-hidden flex flex-col shadow-xs'
+          }
         >
           <div
-            onClick={handleTogglePlayPause}
-            className="relative aspect-video bg-slate-950 flex items-center justify-center cursor-pointer group overflow-hidden"
+            ref={zoomCtrl.containerRef}
+            {...zoomCtrl.handlers}
+            onClick={() => {
+              if (zoomCtrl.consumeDidDrag()) return;
+              handleTogglePlayPause();
+            }}
+            onDoubleClick={() => {
+              if (zoomCtrl.isZoomed) {
+                zoomCtrl.resetZoom();
+                return;
+              }
+              handleFullscreen();
+            }}
+            className={`relative bg-black flex items-center justify-center group overflow-hidden ${
+              isFullscreen ? 'w-full h-full flex-1' : 'aspect-video bg-slate-950'
+            } ${
+              zoomCtrl.isZoomed
+                ? zoomCtrl.isDragging
+                  ? 'cursor-grabbing touch-none'
+                  : 'cursor-grab touch-none'
+                : 'cursor-pointer'
+            }`}
           >
             {activeSegment && !videoFileMissing ? (
               <>
@@ -629,6 +766,7 @@ export const PlaybackPage: React.FC<PlaybackPageProps> = ({ cameras, isAdmin }) 
                       preload="auto"
                       playsInline
                       muted={muted}
+                      style={zoomCtrl.transformStyle}
                       onLoadedMetadata={() => handleLoadedMetadata(slot)}
                       onPlay={() => {
                         if (slot === activeSlotRef.current) setIsPlaying(true);
@@ -652,35 +790,67 @@ export const PlaybackPage: React.FC<PlaybackPageProps> = ({ cameras, isAdmin }) 
                           (new Date(curSeg.start_time).getTime() - dayStartMs) / 1000;
                         setCurrentSecOfDay(Math.floor(segStartSec + videoEl.currentTime));
                       }}
-                      className={`absolute inset-0 w-full h-full object-contain transition-opacity duration-150 ${
-                        isActive ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'
+                      className={`absolute inset-0 w-full h-full object-contain pointer-events-none ${
+                        isActive ? 'opacity-100 z-10' : 'opacity-0 z-0'
                       }`}
                     />
                   );
                 })}
 
-                {/* Live Continuous OSD Clock Overlay */}
-                <div className="absolute top-3 left-3 z-20 px-3 py-1.5 rounded-lg bg-slate-950/75 backdrop-blur-xs border border-white/10 text-white font-mono text-xs font-semibold flex items-center gap-2 pointer-events-none">
-                  <span
-                    className={`w-2 h-2 rounded-full ${
-                      isPlaying ? 'bg-blue-400 animate-pulse' : 'bg-slate-400'
+                {/* Zoom Level Pill + 1-Click Reset when zoomed in */}
+                {zoomCtrl.isZoomed && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    className={`absolute left-3 z-20 inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-white border border-slate-200 shadow-md text-[11px] font-semibold text-slate-800 ${
+                      isFullscreen ? 'top-20 sm:top-20' : 'bottom-3'
                     }`}
-                  />
-                  <span>
-                    {selectedDate} {formatHMS(currentSecOfDay)}
-                  </span>
-                  <span className="text-blue-300">{playbackSpeed}x</span>
-                </div>
+                  >
+                    <span className="font-mono text-primary font-bold">
+                      {zoomCtrl.zoom.toFixed(1)}x
+                    </span>
+                    <span className="hidden sm:inline text-slate-400">• Geser area</span>
+                    <button
+                      type="button"
+                      onClick={() => zoomCtrl.resetZoom()}
+                      className="text-primary hover:underline font-bold"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                )}
+
+                {/* Normal Mode OSD Clock Overlay */}
+                {!isFullscreen && (
+                  <div className="absolute top-3 left-3 z-20 px-3 py-1.5 rounded-lg bg-slate-950/75 backdrop-blur-xs border border-white/10 text-white font-mono text-xs font-semibold flex items-center gap-2 pointer-events-none">
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        isPlaying ? 'bg-blue-400 animate-pulse' : 'bg-slate-400'
+                      }`}
+                    />
+                    <span>
+                      {selectedDate} {formatHMS(currentSecOfDay)}
+                    </span>
+                    <span className="text-blue-300">{playbackSpeed}x</span>
+                  </div>
+                )}
+
+                {/* Keyboard / Button Seek Feedback Toast (-10s / +10s) */}
+                {seekToast && (
+                  <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 px-4 py-2 rounded-2xl bg-white border border-slate-200 text-slate-900 font-mono text-sm font-bold shadow-2xl pointer-events-none">
+                    {seekToast}
+                  </div>
+                )}
 
                 {/* Seamless Auto-Next Indicator */}
-                {transitionNotice && (
+                {transitionNotice && !isFullscreen && (
                   <div className="absolute top-3 right-3 z-20 px-2.5 py-1 rounded-lg bg-blue-600/90 text-white text-[11px] font-medium pointer-events-none shadow">
                     {transitionNotice}
                   </div>
                 )}
 
                 {/* Center Play Icon when paused */}
-                {!isPlaying && (
+                {!isPlaying && !seekToast && (
                   <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/25 pointer-events-none">
                     <div className="w-16 h-16 rounded-full bg-blue-600/90 text-white flex items-center justify-center shadow-xl">
                       <Play className="w-7 h-7 ml-1" />
@@ -725,89 +895,375 @@ export const PlaybackPage: React.FC<PlaybackPageProps> = ({ cameras, isAdmin }) 
                 )}
               </div>
             )}
-          </div>
 
-          {/* Unified Continuous Player Control Bar */}
-          <div className="px-5 py-3 bg-white border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={!activeSegment}
-                onClick={handleTogglePlayPause}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-semibold shadow-xs transition-colors"
-              >
-                {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                {isPlaying ? 'Pause' : 'Play'}
-              </button>
-
-              <button
-                type="button"
-                disabled={!activeSegment}
-                onClick={() => handleSkipSeconds(-10)}
-                title="Mundur 10 detik"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 disabled:opacity-40 text-slate-700 font-semibold transition-colors"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                -10s
-              </button>
-
-              <button
-                type="button"
-                disabled={!activeSegment}
-                onClick={() => handleSkipSeconds(10)}
-                title="Maju 10 detik"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 disabled:opacity-40 text-slate-700 font-semibold transition-colors"
-              >
-                +10s
-                <RotateCw className="w-3.5 h-3.5" />
-              </button>
-
-              <button
-                type="button"
-                disabled={!activeSegment}
-                onClick={() => setMuted((m) => !m)}
-                title={muted ? 'Unmute Audio' : 'Mute Audio'}
-                className={`p-1.5 rounded-xl border transition-colors ${
-                  !muted
-                    ? 'bg-blue-50 border-blue-200 text-blue-600'
-                    : 'bg-slate-100 border-transparent text-slate-500 hover:text-slate-900'
+            {/* FULL SCREEN TOP FLOATING WHITE GLASS PILL */}
+            {isFullscreen && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                className={`absolute top-3 sm:top-5 inset-x-0 z-30 flex justify-center px-3 sm:px-6 pointer-events-none transition-all duration-300 ${
+                  fsControlsVisible ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-2'
                 }`}
               >
-                {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-              </button>
+                <div
+                  onMouseEnter={() => {
+                    isHoveringFsDockRef.current = true;
+                    setFsControlsVisible(true);
+                  }}
+                  onMouseLeave={() => {
+                    isHoveringFsDockRef.current = false;
+                  }}
+                  className="pointer-events-auto w-full max-w-5xl rounded-2xl bg-white border border-slate-200 px-3.5 sm:px-5 py-2 sm:py-2.5 shadow-2xl flex flex-wrap items-center justify-between gap-2"
+                >
+                  {/* Left: Camera Identity & Live Clock */}
+                  <div className="flex items-center gap-3">
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full ${
+                        isPlaying ? 'bg-blue-600 animate-pulse' : 'bg-slate-400'
+                      }`}
+                    />
+                    <span className="text-sm font-bold text-slate-900 tracking-tight">
+                      {cameras.find((c) => c.id === selectedCamId)?.name ||
+                        `Kamera #${selectedCamId}`}
+                    </span>
+                    <span className="h-4 w-px bg-slate-200" />
+                    <span className="font-mono text-xs text-slate-500 tracking-wide">
+                      {selectedDate}{' '}
+                      <span className="text-slate-900 font-bold">{formatHMS(currentSecOfDay)}</span>
+                    </span>
+                    {playbackSpeed !== 1 && (
+                      <Badge variant="default" className="font-mono text-[10px]">
+                        {playbackSpeed}x
+                      </Badge>
+                    )}
+                  </div>
 
-              <button
-                type="button"
-                disabled={!activeSegment}
-                onClick={handleFullscreen}
-                title="Layar Penuh (Fullscreen)"
-                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 disabled:opacity-40 text-slate-600 hover:text-slate-900 transition-colors"
-              >
-                <Maximize2 className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-600 border border-blue-200/70 font-semibold text-[11px]">
-                <Repeat className="w-3 h-3" />
-                Pemutaran Berlanjut Aktif
-              </span>
-
-              {activeSegment && (
-                <div className="text-slate-500 font-mono text-[11px]">
-                  Segmen {activeSegIndex + 1}/{segments.length} ({formatBytes(activeSegment.size_bytes)})
+                  {/* Right: Clean White & Blue Actions */}
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleTakeSnapshot}
+                    >
+                      <CameraIcon className="w-3.5 h-3.5 text-primary" />
+                      Snapshot
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={!activeSegment || videoFileMissing}
+                      onClick={handleDownloadMP4}
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download MP4
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleFullscreen}
+                      title="Keluar Full Screen (Esc)"
+                      className="hover:bg-red-50 hover:text-red-600 hover:border-red-200"
+                    >
+                      <Minimize2 className="w-3.5 h-3.5" />
+                      Keluar
+                    </Button>
+                  </div>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
+
+            {/* FULL SCREEN BOTTOM FLOATING WHITE GLASS DECK + EMBEDDED 24H TIMELINE */}
+            {isFullscreen && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                className={`absolute bottom-3 sm:bottom-5 inset-x-0 z-30 flex justify-center px-3 sm:px-6 pointer-events-none transition-all duration-300 ${
+                  fsControlsVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
+                }`}
+              >
+                <div
+                  onMouseEnter={() => {
+                    isHoveringFsDockRef.current = true;
+                    setFsControlsVisible(true);
+                  }}
+                  onMouseLeave={() => {
+                    isHoveringFsDockRef.current = false;
+                  }}
+                  className="pointer-events-auto w-full max-w-5xl rounded-2xl bg-white border border-slate-200 px-3.5 sm:px-5 pt-3 sm:pt-4 pb-3 shadow-2xl space-y-2.5 sm:space-y-3"
+                >
+                  {/* Interactive Zoomable 24-Hour Timeline */}
+                  <Timeline24h
+                    date={selectedDate}
+                    segments={segments}
+                    motionEvents={motionEvents}
+                    currentSecondsOfDay={currentSecOfDay}
+                    onScrub={(sec) => seekToSecondOfDay(sec)}
+                    variant="fullscreen"
+                  />
+
+                  {/* Balanced 3-Column Transport & Speed Controls */}
+                  <div className="pt-2.5 border-t border-slate-200/80 grid grid-cols-1 sm:grid-cols-3 items-center gap-3 text-xs">
+                    {/* Left: Audio, Zoom & Segment Progress */}
+                    <div className="flex items-center gap-2 justify-center sm:justify-start">
+                      <button
+                        type="button"
+                        disabled={!activeSegment}
+                        onClick={() => setMuted((m) => !m)}
+                        title={muted ? 'Unmute Audio' : 'Mute Audio'}
+                        className={`w-8 h-8 rounded-full flex items-center justify-center border transition-all ${
+                          !muted
+                            ? 'bg-blue-50 border-blue-200 text-blue-600'
+                            : 'bg-slate-100 border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-200/80'
+                        }`}
+                      >
+                        {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                      </button>
+
+                      {/* Zoom Pill inside Full Screen Playback */}
+                      <div className="inline-flex items-center rounded-full bg-slate-100 border border-slate-200 p-0.5">
+                        <button
+                          type="button"
+                          disabled={zoomCtrl.zoom <= 1}
+                          onClick={() => zoomCtrl.zoomOut()}
+                          title="Zoom Out (-)"
+                          className="w-6 h-6 rounded-full flex items-center justify-center text-slate-600 hover:text-blue-600 disabled:opacity-40"
+                        >
+                          <ZoomOut className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => zoomCtrl.resetZoom()}
+                          title="Reset Zoom ke 1x"
+                          className="px-1.5 text-[10px] font-mono font-bold text-slate-800 hover:text-blue-600"
+                        >
+                          {zoomCtrl.zoom.toFixed(1)}x
+                        </button>
+                        <button
+                          type="button"
+                          disabled={zoomCtrl.zoom >= 8}
+                          onClick={() => zoomCtrl.zoomIn()}
+                          title="Zoom In (+)"
+                          className="w-6 h-6 rounded-full flex items-center justify-center text-slate-600 hover:text-blue-600 disabled:opacity-40"
+                        >
+                          <ZoomIn className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {activeSegment && (
+                        <span className="hidden md:inline text-slate-500 font-mono text-[11px]">
+                          Segmen <span className="text-slate-900 font-bold">{activeSegIndex + 1}</span>/{segments.length}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Center: Hero Transport Controls (-30s, -10s, Play/Pause, +10s, +30s) */}
+                    <div className="flex items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!activeSegment}
+                        onClick={() => handleSkipSeconds(-30)}
+                        title="Mundur 30 detik (Shift + ←)"
+                        className="px-2.5 py-1.5 rounded-full bg-slate-100 hover:bg-blue-50 hover:text-blue-600 disabled:opacity-40 text-slate-600 font-mono text-[11px] font-semibold transition-all"
+                      >
+                        -30s
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!activeSegment}
+                        onClick={() => handleSkipSeconds(-10)}
+                        title="Mundur 10 detik (←)"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-slate-100 hover:bg-blue-50 hover:text-blue-600 disabled:opacity-40 text-slate-800 font-mono text-[11px] font-semibold transition-all"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        10
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!activeSegment}
+                        onClick={handleTogglePlayPause}
+                        title="Play / Pause (Spasi)"
+                        className="w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white flex items-center justify-center shadow-lg shadow-blue-600/30 hover:scale-105 active:scale-95 transition-all"
+                      >
+                        {isPlaying ? (
+                          <Pause className="w-4 h-4" />
+                        ) : (
+                          <Play className="w-4 h-4 ml-0.5" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!activeSegment}
+                        onClick={() => handleSkipSeconds(10)}
+                        title="Maju 10 detik (→)"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-slate-100 hover:bg-blue-50 hover:text-blue-600 disabled:opacity-40 text-slate-800 font-mono text-[11px] font-semibold transition-all"
+                      >
+                        10
+                        <RotateCw className="w-3.5 h-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!activeSegment}
+                        onClick={() => handleSkipSeconds(30)}
+                        title="Maju 30 detik (Shift + →)"
+                        className="px-2.5 py-1.5 rounded-full bg-slate-100 hover:bg-blue-50 hover:text-blue-600 disabled:opacity-40 text-slate-600 font-mono text-[11px] font-semibold transition-all"
+                      >
+                        +30s
+                      </button>
+                    </div>
+
+                    {/* Right: Sleek White & Blue Pill Speed Selector */}
+                    <div className="flex items-center justify-center sm:justify-end">
+                      <div className="inline-flex items-center bg-slate-100 border border-slate-200/90 rounded-full p-0.5">
+                        {SPEED_OPTIONS.map((spd) => (
+                          <button
+                            key={spd}
+                            type="button"
+                            onClick={() => setPlaybackSpeed(spd)}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold transition-all ${
+                              playbackSpeed === spd
+                                ? 'bg-blue-600 text-white shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {spd}x
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
+
+          {/* Normal Mode Control Bar (hidden while in Full Screen) */}
+          {!isFullscreen && (
+            <div className="px-3.5 sm:px-5 py-2.5 sm:py-3 bg-card border-t border-border/70 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!activeSegment}
+                  onClick={handleTogglePlayPause}
+                >
+                  {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                  {isPlaying ? 'Pause' : 'Play'}
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={!activeSegment}
+                  onClick={() => handleSkipSeconds(-10)}
+                  title="Mundur 10 detik (Panah Kiri ←)"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  -10s
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={!activeSegment}
+                  onClick={() => handleSkipSeconds(10)}
+                  title="Maju 10 detik (Panah Kanan →)"
+                >
+                  +10s
+                  <RotateCw className="w-3.5 h-3.5" />
+                </Button>
+
+                <Button
+                  type="button"
+                  variant={!muted ? 'outline' : 'secondary'}
+                  size="icon"
+                  disabled={!activeSegment}
+                  onClick={() => setMuted((m) => !m)}
+                  title={muted ? 'Unmute Audio' : 'Mute Audio'}
+                  className={!muted ? 'bg-accent border-blue-200 text-primary' : ''}
+                >
+                  {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                </Button>
+
+                {/* Zoom Pill in Normal Playback Control Bar */}
+                <div className="inline-flex items-center rounded-xl bg-secondary border border-border/70 p-0.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    disabled={!activeSegment || zoomCtrl.zoom <= 1}
+                    onClick={() => zoomCtrl.zoomOut()}
+                    title="Zoom Out (-)"
+                    className="h-7 w-7 rounded-lg"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </Button>
+                  <button
+                    type="button"
+                    disabled={!activeSegment}
+                    onClick={() => zoomCtrl.resetZoom()}
+                    title="Klik untuk Reset Zoom ke 1x"
+                    className="px-1.5 text-[11px] font-mono font-bold text-foreground hover:text-primary disabled:opacity-40"
+                  >
+                    {zoomCtrl.zoom.toFixed(1)}x
+                  </button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    disabled={!activeSegment || zoomCtrl.zoom >= 8}
+                    onClick={() => zoomCtrl.zoomIn()}
+                    title="Zoom In (+)"
+                    className="h-7 w-7 rounded-lg"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </Button>
+                </div>
+
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={!activeSegment}
+                  onClick={handleFullscreen}
+                  title="Layar Penuh (Full Screen + Timeline)"
+                  className="hover:bg-accent hover:text-primary"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Full Screen</span>
+                </Button>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <Badge variant="default" className="hidden sm:inline-flex rounded-lg py-1">
+                  <Repeat className="w-3 h-3" />
+                  Pemutaran Berlanjut Aktif
+                </Badge>
+
+                {activeSegment && (
+                  <div className="text-muted-foreground font-mono text-[11px]">
+                    Segmen {activeSegIndex + 1}/{segments.length}
+                    <span className="hidden sm:inline"> ({formatBytes(activeSegment.size_bytes)})</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Motion Markers & Quick Jump Sidebar */}
-        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 flex flex-col max-h-[520px] shadow-xs">
-          <div className="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+        {/* Motion Markers & Quick Jump Sidebar (Bottom on Mobile, Right Sidebar on Desktop) */}
+        <Card className="order-3 lg:order-2 lg:col-span-1 p-4 flex flex-col max-h-[260px] lg:max-h-[520px]">
+          <div className="flex items-center justify-between pb-3 mb-3 border-b border-border/70">
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-amber-500" />
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
                 Marker Gerakan ({motionEvents.length})
               </h3>
             </div>
@@ -815,43 +1271,59 @@ export const PlaybackPage: React.FC<PlaybackPageProps> = ({ cameras, isAdmin }) 
 
           <div className="flex-1 overflow-y-auto space-y-2 pr-1">
             {motionEvents.length === 0 ? (
-              <p className="text-xs text-slate-400 py-8 text-center">
+              <p className="text-xs text-muted-foreground py-8 text-center">
                 Tidak ada marker gerakan tercatat pada tanggal ini.
               </p>
             ) : (
-              motionEvents.map((ev) => {
+              sortedMotionEvents.map((ev) => {
                 const timeStr = new Date(ev.start_time).toLocaleTimeString('id-ID');
                 return (
                   <button
                     key={ev.id}
                     type="button"
                     onClick={() => handleJumpToMotion(ev)}
-                    className="w-full text-left p-3 rounded-xl bg-slate-50 hover:bg-blue-50/60 border border-slate-200/80 hover:border-blue-300 transition-all flex items-center justify-between"
+                    className="w-full text-left p-3 rounded-xl bg-secondary/40 hover:bg-accent/60 border border-border hover:border-blue-300 transition-all flex items-center justify-between"
                   >
                     <div>
-                      <div className="text-xs font-mono font-bold text-slate-900">{timeStr}</div>
-                      <div className="text-[11px] text-slate-500">
+                      <div className="text-xs font-mono font-bold text-foreground">{timeStr}</div>
+                      <div className="text-[11px] text-muted-foreground">
                         Gerakan Terdeteksi (Sub-Stream)
                       </div>
                     </div>
-                    <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md bg-blue-50 text-blue-600 border border-blue-200">
+                    <Badge variant="default" className="rounded-md font-mono text-[10px]">
                       Loncat →
-                    </span>
+                    </Badge>
                   </button>
                 );
               })
             )}
           </div>
+        </Card>
+
+        {/* Continuous Zoomable 24-Hour Timeline (Directly under Video on Mobile, Full-width bottom on Desktop) */}
+        <div className="order-2 lg:order-3 lg:col-span-4">
+          <Timeline24h
+            date={selectedDate}
+            segments={segments}
+            motionEvents={motionEvents}
+            currentSecondsOfDay={currentSecOfDay}
+            onScrub={(sec) => seekToSecondOfDay(sec)}
+          />
         </div>
       </div>
 
-      {/* Continuous Zoomable 24-Hour Interactive Timeline Scrubber */}
-      <Timeline24h
+      {/* Download Range / Full MP4 Dialog */}
+      <DownloadDialog
+        open={showDownloadDialog}
+        onOpenChange={setShowDownloadDialog}
+        cameraId={selectedCamId}
+        cameraName={
+          cameras.find((c) => c.id === selectedCamId)?.name || `Kamera #${selectedCamId}`
+        }
         date={selectedDate}
         segments={segments}
-        motionEvents={motionEvents}
-        currentSecondsOfDay={currentSecOfDay}
-        onScrub={(sec) => seekToSecondOfDay(sec)}
+        activeSegment={activeSegment}
+        currentSecOfDay={currentSecOfDay}
       />
     </div>
   );

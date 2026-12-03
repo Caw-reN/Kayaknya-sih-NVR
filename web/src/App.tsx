@@ -16,12 +16,15 @@ import {
   getToken,
   SystemStatus,
   User,
-} from './api';
-import { LoginPage } from './pages/LoginPage';
-import { LiveViewPage } from './pages/LiveViewPage';
-import { PlaybackPage } from './pages/PlaybackPage';
-import { CamerasPage } from './pages/CamerasPage';
-import { UsersPage } from './pages/UsersPage';
+} from '@/api';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Progress } from '@/components/ui/progress';
+import { LoginPage } from '@/pages/LoginPage';
+import { LiveViewPage } from '@/pages/LiveViewPage';
+import { PlaybackPage } from '@/pages/PlaybackPage';
+import { CamerasPage } from '@/pages/CamerasPage';
+import { UsersPage } from '@/pages/UsersPage';
 
 type TabKey = 'live' | 'playback' | 'cameras' | 'users';
 
@@ -78,7 +81,7 @@ export const App: React.FC = () => {
 
   if (authChecking) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-slate-500 text-sm font-medium">
+      <div className="min-h-screen bg-background flex items-center justify-center text-muted-foreground text-sm font-medium">
         Memuat LiteNVR Dashboard...
       </div>
     );
@@ -92,137 +95,144 @@ export const App: React.FC = () => {
   const disk = systemStatus?.storage;
 
   return (
-    <div className="min-h-screen bg-slate-50/70 text-slate-800 flex flex-col">
-      {/* Minimalist White Top Header with Blue Accents */}
-      <header className="bg-white/95 border-b border-slate-200/80 sticky top-0 z-30 backdrop-blur-md">
-        <div className="max-w-[1600px] mx-auto px-6 h-16 flex items-center justify-between gap-4">
-          {/* Brand & Main Navigation Tabs */}
-          <div className="flex items-center gap-8">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center shadow-sm shadow-blue-600/20">
-                <ShieldCheck className="w-5 h-5 text-white" />
+    <div className="min-h-screen bg-background text-foreground flex flex-col">
+      {/* Top Header — Clean on Mobile, Full Navigation on Desktop */}
+      <header className="bg-card/95 border-b border-border/80 sticky top-0 z-30 backdrop-blur-md">
+        <div className="max-w-[1600px] mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-3">
+          {/* Brand & Desktop Navigation Tabs */}
+          <div className="flex items-center gap-6 lg:gap-8 min-w-0">
+            <div className="flex items-center gap-2.5 shrink-0">
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-primary flex items-center justify-center shadow-sm shadow-primary/20">
+                <ShieldCheck className="w-4 h-4 sm:w-5 sm:h-5 text-primary-foreground" />
               </div>
               <div>
-                <div className="text-sm font-bold text-slate-900 leading-tight flex items-center gap-1.5">
+                <div className="text-sm font-bold text-foreground leading-tight flex items-center gap-1.5">
                   LiteNVR
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-600 border border-blue-200/60 font-semibold">
+                  <Badge variant="default" className="px-1.5 py-0 text-[10px] font-mono rounded-md">
                     v1.0
-                  </span>
+                  </Badge>
                 </div>
-                <div className="text-[11px] text-slate-500 hidden sm:block">
+                <div className="text-[11px] text-muted-foreground hidden sm:block">
                   Smart Video Recorder
                 </div>
               </div>
             </div>
 
-            <nav className="flex items-center gap-1.5">
-              <button
+            {/* Desktop Nav (hidden on mobile; mobile uses Bottom Nav Bar) */}
+            <nav className="hidden md:flex items-center gap-1.5">
+              <Button
                 type="button"
+                variant={activeTab === 'live' ? 'default' : 'ghost'}
+                size="sm"
                 onClick={() => setActiveTab('live')}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${activeTab === 'live'
-                    ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
+                className="h-9 px-3.5 rounded-xl"
               >
                 <Video className="w-4 h-4" />
                 Live View
-              </button>
+              </Button>
 
-              <button
+              <Button
                 type="button"
+                variant={activeTab === 'playback' ? 'default' : 'ghost'}
+                size="sm"
                 onClick={() => setActiveTab('playback')}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${activeTab === 'playback'
-                    ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
+                className="h-9 px-3.5 rounded-xl"
               >
                 <Film className="w-4 h-4" />
                 Playback 24h
-              </button>
+              </Button>
 
               {isAdmin && (
                 <>
-                  <button
+                  <Button
                     type="button"
+                    variant={activeTab === 'cameras' ? 'default' : 'ghost'}
+                    size="sm"
                     onClick={() => setActiveTab('cameras')}
-                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${activeTab === 'cameras'
-                        ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                      }`}
+                    className="h-9 px-3.5 rounded-xl"
                   >
                     <Settings className="w-4 h-4" />
                     Kamera ({cameras.length}/8)
-                  </button>
+                  </Button>
 
-                  <button
+                  <Button
                     type="button"
+                    variant={activeTab === 'users' ? 'default' : 'ghost'}
+                    size="sm"
                     onClick={() => setActiveTab('users')}
-                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${activeTab === 'users'
-                        ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                      }`}
+                    className="h-9 px-3.5 rounded-xl"
                   >
                     <Users className="w-4 h-4" />
-                    Users & Storage
-                  </button>
+                    Users &amp; Storage
+                  </Button>
                 </>
               )}
             </nav>
           </div>
 
-          {/* Storage Disk Capacity Bar & User Profile */}
-          <div className="flex items-center gap-4">
+          {/* Storage Disk Capacity & User Profile */}
+          <div className="flex items-center gap-2.5 sm:gap-4">
+            {/* Compact Mobile Storage Pill */}
+            {disk && (
+              <div className="flex md:hidden items-center gap-1.5 bg-secondary/70 border border-border rounded-lg px-2 py-1 text-[10px] font-mono font-semibold text-foreground">
+                <HardDrive className="w-3 h-3 text-primary shrink-0" />
+                <span>{formatBytes(disk.free_bytes)}</span>
+              </div>
+            )}
+
+            {/* Desktop Storage Bar */}
             {disk && (
               <div
-                className="hidden md:flex items-center gap-3 bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-1.5"
+                className="hidden md:flex items-center gap-3 bg-secondary/60 border border-border/80 rounded-xl px-3.5 py-1.5"
                 title={`Lokasi Storage: ${disk.path} | Rekaman NVR: ${formatBytes(
                   disk.nvr_used_bytes
                 )}`}
               >
-                <HardDrive className="w-4 h-4 text-blue-600 shrink-0" />
+                <HardDrive className="w-4 h-4 text-primary shrink-0" />
                 <div className="w-36">
                   <div className="flex items-center justify-between text-[10px] mb-1">
-                    <span className="text-slate-500 font-medium">Storage</span>
-                    <span className="font-mono text-slate-700 font-semibold">
+                    <span className="text-muted-foreground font-medium">Storage</span>
+                    <span className="font-mono text-foreground font-semibold">
                       Sisa {formatBytes(disk.free_bytes)}
                     </span>
                   </div>
-                  <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
-                    <div
-                      style={{ width: `${Math.min(100, disk.used_percent)}%` }}
-                      className={`h-full rounded-full ${disk.used_percent > 85 ? 'bg-red-500' : 'bg-blue-600'
-                        }`}
-                    />
-                  </div>
+                  <Progress
+                    value={disk.used_percent}
+                    className="h-1.5 bg-slate-200"
+                    indicatorClassName={disk.used_percent > 85 ? 'bg-destructive' : 'bg-primary'}
+                  />
                 </div>
               </div>
             )}
 
-            <div className="flex items-center gap-3 pl-3 border-l border-slate-200">
+            <div className="flex items-center gap-2 sm:gap-3 pl-2 sm:pl-3 border-l border-border">
               <div className="text-right hidden sm:block">
-                <div className="text-xs font-semibold text-slate-900">{user.username}</div>
+                <div className="text-xs font-semibold text-foreground">{user.username}</div>
                 <div
-                  className={`text-[10px] font-mono uppercase font-semibold ${isAdmin ? 'text-blue-600' : 'text-emerald-600'
-                    }`}
+                  className={`text-[10px] font-mono uppercase font-semibold ${
+                    isAdmin ? 'text-primary' : 'text-emerald-600'
+                  }`}
                 >
                   {user.role}
                 </div>
               </div>
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="icon"
                 onClick={handleLogout}
                 title="Keluar (Logout)"
-                className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-600 hover:text-slate-900 transition-colors"
+                className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl"
               >
                 <LogOut className="w-4 h-4" />
-              </button>
+              </Button>
             </div>
           </div>
         </div>
       </header>
 
-      {/* Main Content Workspace */}
-      <main className="flex-1 max-w-[1600px] w-full mx-auto p-6 flex flex-col">
+      {/* Main Content Workspace (extra bottom padding on mobile for fixed Bottom Nav) */}
+      <main className="flex-1 max-w-[1600px] w-full mx-auto px-3 py-3 sm:p-6 pb-20 md:pb-6 flex flex-col">
         {activeTab === 'live' && (
           <LiveViewPage
             cameras={cameras}
@@ -239,9 +249,74 @@ export const App: React.FC = () => {
         )}
 
         {activeTab === 'users' && isAdmin && (
-          <UsersPage systemStatus={systemStatus} onRefreshStatus={loadDashboardData} />
+          <UsersPage
+            cameras={cameras}
+            systemStatus={systemStatus}
+            onRefreshStatus={loadDashboardData}
+          />
         )}
       </main>
+
+      {/* Mobile Fixed Bottom Navigation Bar */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-card border-t border-border shadow-lg px-2 py-1.5">
+        <div className={`grid gap-1 ${isAdmin ? 'grid-cols-4' : 'grid-cols-2'}`}>
+          <button
+            type="button"
+            onClick={() => setActiveTab('live')}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-semibold transition-colors ${
+              activeTab === 'live'
+                ? 'bg-accent text-primary'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Video className="w-4 h-4" />
+            <span>Live</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('playback')}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-semibold transition-colors ${
+              activeTab === 'playback'
+                ? 'bg-accent text-primary'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Film className="w-4 h-4" />
+            <span>Playback</span>
+          </button>
+
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveTab('cameras')}
+                className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-semibold transition-colors ${
+                  activeTab === 'cameras'
+                    ? 'bg-accent text-primary'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Settings className="w-4 h-4" />
+                <span>Kamera</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('users')}
+                className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-semibold transition-colors ${
+                  activeTab === 'users'
+                    ? 'bg-accent text-primary'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Users className="w-4 h-4" />
+                <span>Users</span>
+              </button>
+            </>
+          )}
+        </div>
+      </nav>
     </div>
   );
 };

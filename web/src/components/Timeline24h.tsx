@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { ZoomIn, ZoomOut } from 'lucide-react';
-import { MotionEvent, RecordingSegment } from '../api';
+import { MotionEvent, RecordingSegment } from '@/api';
 
 interface Timeline24hProps {
   date: string;
@@ -8,6 +8,7 @@ interface Timeline24hProps {
   motionEvents: MotionEvent[];
   currentSecondsOfDay: number;
   onScrub: (secondsOfDay: number) => void;
+  variant?: 'light' | 'fullscreen';
 }
 
 const SECONDS_IN_DAY = 86400;
@@ -19,15 +20,16 @@ export const Timeline24h: React.FC<Timeline24hProps> = ({
   motionEvents,
   currentSecondsOfDay,
   onScrub,
+  variant = 'light',
 }) => {
   const barRef = useRef<HTMLDivElement | null>(null);
   const [zoomHours, setZoomHours] = useState<ZoomWindowHours>(24);
   const [hoverSec, setHoverSec] = useState<number | null>(null);
   const [hoverXRatio, setHoverXRatio] = useState<number>(0);
 
+  const isFs = variant === 'fullscreen';
   const dayStartMs = new Date(`${date}T00:00:00`).getTime();
 
-  // Compute visible window [windowStartSec, windowEndSec] based on zoom level
   const windowDurationSec = zoomHours * 3600;
   let windowStartSec = 0;
   if (zoomHours < 24) {
@@ -86,41 +88,50 @@ export const Timeline24h: React.FC<Timeline24hProps> = ({
 
   const playheadPercent = secToPercent(currentSecondsOfDay);
 
-  // Build tick labels evenly distributed across visible window
-  const tickCount = zoomHours === 24 ? 12 : zoomHours === 6 ? 12 : 12;
+  const tickCount = 12;
   const tickStepSec = windowDurationSec / tickCount;
   const ticks = Array.from({ length: tickCount + 1 }, (_, i) => windowStartSec + i * tickStepSec);
 
   return (
-    <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-xs select-none">
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className={
+        isFs
+          ? 'select-none'
+          : 'bg-card border border-border/90 rounded-2xl p-3.5 sm:p-5 shadow-xs select-none'
+      }
+    >
       {/* Legend, Zoom Controls & Current Scrubber Time */}
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-3.5">
-        <div className="flex flex-wrap items-center gap-4 text-xs">
-          <span className="inline-flex items-center gap-2 text-slate-600 font-medium">
-            <span className="w-3.5 h-2.5 rounded-xs bg-blue-500/80 inline-block" />
-            Rekaman 24/7 Berlanjut ({segments.length} segmen tersimpan)
+      <div className={`flex flex-wrap items-center justify-between gap-2 ${isFs ? 'mb-2.5' : 'mb-3.5'}`}>
+        <div className="flex flex-wrap items-center gap-4 text-[11px]">
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
+            <span className="w-2.5 h-2 rounded-full bg-blue-600 inline-block shadow-xs shadow-blue-600/30" />
+            Rekaman 24/7
           </span>
-          <span className="inline-flex items-center gap-2 text-amber-600 font-semibold">
-            <span className="w-3.5 h-2.5 rounded-xs bg-amber-400 inline-block" />
-            Marker Gerakan ({motionEvents.length})
+          <span className="inline-flex items-center gap-1.5 font-semibold text-amber-600">
+            <span className="w-2.5 h-2 rounded-full bg-amber-400 inline-block" />
+            Gerakan ({motionEvents.length})
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
           {/* Zoom Controls */}
-          <div className="inline-flex items-center bg-slate-100 border border-slate-200/80 rounded-xl p-0.5 text-[11px]">
-            <span className="px-2 text-slate-500 flex items-center gap-1 font-medium">
-              {zoomHours === 24 ? <ZoomOut className="w-3 h-3" /> : <ZoomIn className="w-3 h-3 text-blue-600" />}
-              Skala:
+          <div className="inline-flex items-center rounded-full p-0.5 text-[11px] bg-slate-100 border border-slate-200/90">
+            <span className="px-2 flex items-center gap-1 font-medium text-slate-500">
+              {zoomHours === 24 ? (
+                <ZoomOut className="w-3 h-3" />
+              ) : (
+                <ZoomIn className="w-3 h-3 text-blue-600" />
+              )}
             </span>
             {([24, 6, 1] as ZoomWindowHours[]).map((hrs) => (
               <button
                 key={hrs}
                 type="button"
                 onClick={() => setZoomHours(hrs)}
-                className={`px-2 py-1 rounded-lg font-semibold transition-all ${
+                className={`px-2.5 py-0.5 rounded-full font-semibold transition-all ${
                   zoomHours === hrs
-                    ? 'bg-blue-600 text-white shadow-2xs'
+                    ? 'bg-blue-600 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -129,19 +140,21 @@ export const Timeline24h: React.FC<Timeline24hProps> = ({
             ))}
           </div>
 
-          <div className="font-mono text-xs font-bold text-blue-600 bg-blue-50 border border-blue-200/80 px-3 py-1 rounded-lg">
-            {date} • {formatSecondsToHMS(currentSecondsOfDay)}
-          </div>
+          {!isFs && (
+            <div className="font-mono text-xs font-bold text-primary bg-accent border border-blue-200/80 px-3 py-1 rounded-full">
+              {date} • {formatSecondsToHMS(currentSecondsOfDay)}
+            </div>
+          )}
         </div>
       </div>
 
       {/* Interactive Continuous Timeline Bar */}
       <div className="relative pt-1">
-        {/* Hover Time Preview Tooltip */}
+        {/* Hover Time Preview Bubble */}
         {hoverSec !== null && (
           <div
             style={{ left: `${hoverXRatio * 100}%` }}
-            className="absolute -top-6 -translate-x-1/2 px-2 py-0.5 rounded-md bg-slate-900 text-white font-mono text-[10px] font-semibold pointer-events-none z-30 shadow"
+            className="absolute -top-7 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-blue-600 text-white font-mono text-[10px] font-semibold pointer-events-none z-30 shadow-lg shadow-blue-600/30"
           >
             {formatSecondsToHMS(hoverSec)}
           </div>
@@ -157,77 +170,103 @@ export const Timeline24h: React.FC<Timeline24hProps> = ({
             if (e.buttons === 1) onScrub(sec);
           }}
           onMouseLeave={() => setHoverSec(null)}
-          className="relative h-12 bg-slate-100 border border-slate-200 rounded-xl overflow-hidden cursor-ew-resize"
+          onTouchStart={(e) => {
+            if (e.touches.length === 1) {
+              const { sec, ratio } = getSecFromClientX(e.touches[0].clientX);
+              setHoverSec(sec);
+              setHoverXRatio(ratio);
+              onScrub(sec);
+            }
+          }}
+          onTouchMove={(e) => {
+            if (e.touches.length === 1) {
+              const { sec, ratio } = getSecFromClientX(e.touches[0].clientX);
+              setHoverSec(sec);
+              setHoverXRatio(ratio);
+              onScrub(sec);
+            }
+          }}
+          onTouchEnd={() => setHoverSec(null)}
+          className={`relative rounded-xl cursor-ew-resize touch-none border bg-slate-100/95 border-slate-200 hover:border-blue-300 transition-colors ${
+            isFs ? 'h-9' : 'h-11 sm:h-12'
+          }`}
         >
-          {/* Continuous 24/7 Recording Segments Layer (Merged visually as seamless blue bar) */}
-          {segments.map((seg) => {
-            const startSec = timeToSecOfDay(seg.start_time);
-            const endSec = Math.max(startSec + 10, timeToSecOfDay(seg.end_time));
-            if (endSec < windowStartSec || startSec > windowEndSec) return null;
+          {/* Clipped Inner Track for Recording Segments, Motion Markers & Ticks */}
+          <div className="absolute inset-0 rounded-[11px] overflow-hidden">
+            {/* Continuous 24/7 Recording Segments Layer */}
+            {segments.map((seg) => {
+              const startSec = timeToSecOfDay(seg.start_time);
+              const endSec = Math.max(startSec + 10, timeToSecOfDay(seg.end_time));
+              if (endSec < windowStartSec || startSec > windowEndSec) return null;
 
-            const clampedStart = Math.max(windowStartSec, startSec);
-            const clampedEnd = Math.min(windowEndSec, endSec);
-            const leftPct = secToPercent(clampedStart);
-            const widthPct = Math.max(0.2, ((clampedEnd - clampedStart) / windowDurationSec) * 100);
+              const clampedStart = Math.max(windowStartSec, startSec);
+              const clampedEnd = Math.min(windowEndSec, endSec);
+              const leftPct = secToPercent(clampedStart);
+              const widthPct = Math.max(0.2, ((clampedEnd - clampedStart) / windowDurationSec) * 100);
 
-            return (
-              <div
-                key={seg.id}
-                style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                className="absolute top-1.5 bottom-3.5 bg-blue-500/75 hover:bg-blue-600/85 transition-colors"
-                title={`Rekaman: ${formatSecondsToHMS(startSec)} - ${formatSecondsToHMS(endSec)}`}
-              />
-            );
-          })}
+              return (
+                <div
+                  key={seg.id}
+                  style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                  className={`absolute transition-colors bg-blue-500/80 hover:bg-blue-600/90 ${
+                    isFs ? 'top-2 bottom-2.5' : 'top-1.5 bottom-3'
+                  }`}
+                  title={`Rekaman: ${formatSecondsToHMS(startSec)} - ${formatSecondsToHMS(endSec)}`}
+                />
+              );
+            })}
 
-          {/* Motion Detection Markers Layer (Amber highlights) */}
-          {motionEvents.map((ev) => {
-            const startSec = timeToSecOfDay(ev.start_time);
-            const endSec = Math.max(startSec + 20, timeToSecOfDay(ev.end_time));
-            if (endSec < windowStartSec || startSec > windowEndSec) return null;
+            {/* Motion Detection Markers Layer */}
+            {motionEvents.map((ev) => {
+              const startSec = timeToSecOfDay(ev.start_time);
+              const endSec = Math.max(startSec + 20, timeToSecOfDay(ev.end_time));
+              if (endSec < windowStartSec || startSec > windowEndSec) return null;
 
-            const clampedStart = Math.max(windowStartSec, startSec);
-            const clampedEnd = Math.min(windowEndSec, endSec);
-            const leftPct = secToPercent(clampedStart);
-            const widthPct = Math.max(0.3, ((clampedEnd - clampedStart) / windowDurationSec) * 100);
-            return (
-              <div
-                key={ev.id}
-                style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                className="absolute top-0.5 bottom-3.5 bg-amber-400 rounded-xs shadow-xs z-10"
-                title={`Deteksi Gerakan pada ${formatSecondsToHMS(startSec)}`}
-              />
-            );
-          })}
+              const clampedStart = Math.max(windowStartSec, startSec);
+              const clampedEnd = Math.min(windowEndSec, endSec);
+              const leftPct = secToPercent(clampedStart);
+              const widthPct = Math.max(0.3, ((clampedEnd - clampedStart) / windowDurationSec) * 100);
+              return (
+                <div
+                  key={ev.id}
+                  style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                  className="absolute top-1 bottom-2.5 bg-amber-400 rounded-xs shadow-xs z-10"
+                  title={`Deteksi Gerakan pada ${formatSecondsToHMS(startSec)}`}
+                />
+              );
+            })}
 
-          {/* Tick Marks */}
-          {ticks.map((tickSec, idx) => {
-            const leftPct = (idx / tickCount) * 100;
-            return (
-              <div
-                key={idx}
-                style={{ left: `${leftPct}%` }}
-                className="absolute bottom-0 h-2.5 border-l border-slate-300 pointer-events-none"
-              />
-            );
-          })}
+            {/* Subtle Tick Marks */}
+            {ticks.map((tickSec, idx) => {
+              const leftPct = (idx / tickCount) * 100;
+              return (
+                <div
+                  key={idx}
+                  style={{ left: `${leftPct}%` }}
+                  className="absolute bottom-0 h-2 border-l border-slate-300 pointer-events-none"
+                />
+              );
+            })}
+          </div>
 
-          {/* Playhead Cursor */}
+          {/* Unclipped Playhead Cursor */}
           {playheadPercent >= 0 && playheadPercent <= 100 && (
             <div
               style={{ left: `${playheadPercent}%` }}
-              className="absolute inset-y-0 w-0.5 bg-blue-700 z-20 pointer-events-none"
+              className="absolute inset-y-0 w-[2px] z-20 pointer-events-none bg-blue-600"
             >
-              <div className="w-3 h-3 -ml-[5px] -mt-1 rounded-full bg-blue-700 shadow ring-2 ring-white" />
+              <div className="w-3.5 h-3.5 -ml-[6px] -top-1.5 relative rounded-full shadow-md ring-2 bg-blue-600 ring-white shadow-blue-600/30" />
             </div>
           )}
         </div>
       </div>
 
-      {/* Time Labels below bar */}
-      <div className="relative h-5 mt-1.5 text-[10px] font-mono text-slate-500 flex justify-between px-0.5">
+      {/* Time Labels below bar (show every 2nd label on narrow mobile screens to avoid overlap) */}
+      <div className="relative h-4 mt-1.5 text-[10px] font-mono flex justify-between px-0.5 text-slate-500">
         {ticks.map((tickSec, idx) => (
-          <span key={idx}>{formatSecondsToHM(tickSec)}</span>
+          <span key={idx} className={idx % 2 === 1 ? 'hidden sm:inline' : 'inline'}>
+            {formatSecondsToHM(tickSec)}
+          </span>
         ))}
       </div>
     </div>

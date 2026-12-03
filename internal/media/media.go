@@ -104,14 +104,14 @@ func StreamNameSub(camID int64) string {
 	return fmt.Sprintf("cam_%d_sub", camID)
 }
 
-// StartGo2RTC launches the local go2rtc binary as a managed background process if it isn't already running.
+// StartGo2RTC ensures go2rtc is running and continuously supervises it so that
+// if go2rtc ever exits, crashes, or stops responding, it is automatically restarted.
 func (m *Manager) StartGo2RTC(stopCh <-chan struct{}) {
 	_ = m.SyncGo2RTC()
 
 	if m.IsGo2RTCAvailable() {
-		log.Printf("[media] Connected to existing go2rtc engine at %s", m.cfg.Go2RTCURL)
+		log.Printf("[media] Connected to existing go2rtc engine at %s (watchdog active)", m.cfg.Go2RTCURL)
 		_ = m.SyncGo2RTC()
-		return
 	}
 
 	binPath, err := exec.LookPath(m.cfg.Go2RTCBinary)
@@ -125,6 +125,7 @@ func (m *Manager) StartGo2RTC(stopCh <-chan struct{}) {
 	}
 
 	go func() {
+		unhealthyStrikes := 0
 		for {
 			select {
 			case <-stopCh:
@@ -133,26 +134,113 @@ func (m *Manager) StartGo2RTC(stopCh <-chan struct{}) {
 			default:
 			}
 
-			if !m.IsGo2RTCAvailable() {
-				cmd := exec.Command(binPath, "-c", m.cfg.Go2RTCConfig)
-				m.mu.Lock()
-				m.go2rtcCmd = cmd
-				m.mu.Unlock()
+			if m.IsGo2RTCAvailable() {
+				unhealthyStrikes = 0
+				select {
+				case <-stopCh:
+					m.StopGo2RTC()
+					return
+				case <-time.After(5 * time.Second):
+				}
+				continue
+			}
 
-				if err := cmd.Start(); err != nil {
-					log.Printf("[media] Failed to start go2rtc (%s): %v", binPath, err)
-					time.Sleep(5 * time.Second)
+			// If we already have a managed process running, wait for 2 consecutive failed health checks
+			// before killing & respawning it (avoids false restarts during brief load spikes).
+			m.mu.Lock()
+			hasManaged := m.go2rtcCmd != nil && m.go2rtcCmd.Process != nil
+			m.mu.Unlock()
+
+			if hasManaged {
+				unhealthyStrikes++
+				if unhealthyStrikes < 2 {
+					select {
+					case <-stopCh:
+						m.StopGo2RTC()
+						return
+					case <-time.After(3 * time.Second):
+					}
 					continue
 				}
-				log.Printf("[media] Started embedded go2rtc stream engine (PID %d) on %s", cmd.Process.Pid, m.cfg.Go2RTCURL)
+				log.Printf("[media] Managed go2rtc engine unresponsive — restarting...")
+				m.StopGo2RTC()
+			}
 
-				// Wait briefly for API readiness and sync all active camera streams
-				go func() {
-					time.Sleep(1200 * time.Millisecond)
-					_ = m.SyncGo2RTC()
-				}()
+			unhealthyStrikes = 0
 
-				_ = cmd.Wait()
+			// Refresh go2rtc.yaml before launching so all current cameras are preloaded immediately
+			_ = m.SyncGo2RTC()
+
+			cmd := exec.Command(binPath, "-c", m.cfg.Go2RTCConfig)
+			cmd.Stderr = &prefixedLogWriter{prefix: "[go2rtc] "}
+			m.mu.Lock()
+			m.go2rtcCmd = cmd
+			m.mu.Unlock()
+
+			if err := cmd.Start(); err != nil {
+				log.Printf("[media] Failed to start go2rtc (%s): %v", binPath, err)
+				m.mu.Lock()
+				m.go2rtcCmd = nil
+				m.mu.Unlock()
+				select {
+				case <-stopCh:
+					return
+				case <-time.After(5 * time.Second):
+				}
+				continue
+			}
+
+			pid := cmd.Process.Pid
+			log.Printf("[media] Started embedded go2rtc stream engine (PID %d) on %s", pid, m.cfg.Go2RTCURL)
+
+			// Wait for process exit in a separate goroutine so the loop can keep health-checking it
+			exitedCh := make(chan error, 1)
+			go func(c *exec.Cmd) {
+				exitedCh <- c.Wait()
+			}(cmd)
+
+			// Wait briefly for API readiness and sync all active camera streams
+			go func() {
+				for i := 0; i < 10; i++ {
+					time.Sleep(500 * time.Millisecond)
+					if m.IsGo2RTCAvailable() {
+						_ = m.SyncGo2RTC()
+						return
+					}
+				}
+			}()
+
+			// Monitor this managed process until it exits, hangs, or stopCh closes
+		monitorLoop:
+			for {
+				select {
+				case <-stopCh:
+					m.StopGo2RTC()
+					return
+				case waitErr := <-exitedCh:
+					log.Printf("[media] go2rtc engine (PID %d) exited (%v) — auto-restarting in 3s...", pid, waitErr)
+					m.mu.Lock()
+					if m.go2rtcCmd == cmd {
+						m.go2rtcCmd = nil
+					}
+					m.mu.Unlock()
+					break monitorLoop
+				case <-time.After(5 * time.Second):
+					if m.IsGo2RTCAvailable() {
+						unhealthyStrikes = 0
+					} else {
+						unhealthyStrikes++
+						if unhealthyStrikes >= 3 {
+							log.Printf("[media] go2rtc engine (PID %d) hung (3 health checks failed) — killing & restarting...", pid)
+							m.StopGo2RTC()
+							select {
+							case <-exitedCh:
+							case <-time.After(2 * time.Second):
+							}
+							break monitorLoop
+						}
+					}
+				}
 			}
 
 			select {
@@ -163,6 +251,18 @@ func (m *Manager) StartGo2RTC(stopCh <-chan struct{}) {
 			}
 		}
 	}()
+}
+
+type prefixedLogWriter struct {
+	prefix string
+}
+
+func (w *prefixedLogWriter) Write(p []byte) (int, error) {
+	msg := strings.TrimSpace(string(p))
+	if msg != "" {
+		log.Printf("%s%s", w.prefix, msg)
+	}
+	return len(p), nil
 }
 
 func (m *Manager) StopGo2RTC() {

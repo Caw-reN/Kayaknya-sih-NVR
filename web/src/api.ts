@@ -43,6 +43,27 @@ export interface DiskStats {
   used_percent: number;
 }
 
+export interface DiskInfo {
+  mount: string;
+  label: string;
+  type: string;
+  suggested_path: string;
+  total_bytes: number;
+  free_bytes: number;
+  used_percent: number;
+}
+
+export interface DirEntry {
+  name: string;
+  path: string;
+}
+
+export interface BrowseResult {
+  current_path: string;
+  parent_path: string;
+  directories: DirEntry[];
+}
+
 export interface SystemStatus {
   storage: DiskStats;
   go2rtc_url: string;
@@ -80,6 +101,59 @@ export interface TimelineResponse {
   day_end: string;
   segments: RecordingSegment[];
   motion_events: MotionEvent[];
+}
+
+export interface GDriveSettings {
+  enabled: boolean;
+  folder_name: string;
+  retention_days: number;
+  chunk_minutes: number;
+  camera_ids: number[];
+  bw_limit_mb: number;
+}
+
+export interface DriveQuota {
+  total: number;
+  used: number;
+  free: number;
+  trashed: number;
+}
+
+export interface GDriveAuthState {
+  status: 'idle' | 'waiting' | 'success' | 'error';
+  auth_url: string;
+  error: string;
+}
+
+export interface BackupJob {
+  id: number;
+  camera_id: number;
+  camera_name: string;
+  window_start: string;
+  window_end: string;
+  remote_path: string;
+  file_size: number;
+  segment_count: number;
+  status: string;
+  error_msg: string;
+  created_at: string;
+}
+
+export interface GDriveStatusReport {
+  rclone_installed: boolean;
+  rclone_version: string;
+  connected: boolean;
+  settings: GDriveSettings;
+  quota?: DriveQuota;
+  is_running: boolean;
+  current_task: string;
+  last_run_at: string;
+  last_cleanup_at: string;
+  last_error: string;
+  total_uploaded_files: number;
+  total_uploaded_bytes: number;
+  recent_jobs: BackupJob[];
+  auth: GDriveAuthState;
 }
 
 const TOKEN_KEY = 'litenvr_token';

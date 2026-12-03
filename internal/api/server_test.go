@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"nvr-system/internal/api"
+	"nvr-system/internal/backup"
 	"nvr-system/internal/config"
 	"nvr-system/internal/db"
 	"nvr-system/internal/media"
@@ -39,8 +40,9 @@ func TestNVRWorkflow(t *testing.T) {
 	recMgr := recorder.NewManager(cfg, database)
 	motMgr := motion.NewManager(cfg, database)
 	storeMgr := storage.NewManager(cfg, database)
+	backupMgr := backup.NewManager(cfg, database)
 
-	srv := api.NewServer(cfg, database, mediaMgr, recMgr, motMgr, storeMgr)
+	srv := api.NewServer(cfg, database, mediaMgr, recMgr, motMgr, storeMgr, backupMgr)
 	ts := httptest.NewServer(srv.Router(""))
 	defer ts.Close()
 
