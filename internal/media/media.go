@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"nvr-system/internal/config"
 	"nvr-system/internal/db"
+	"nvr-system/internal/procutil"
 	"os"
 	"os/exec"
 	"strings"
@@ -172,6 +173,7 @@ func (m *Manager) StartGo2RTC(stopCh <-chan struct{}) {
 			_ = m.SyncGo2RTC()
 
 			cmd := exec.Command(binPath, "-c", m.cfg.Go2RTCConfig)
+			procutil.HideWindow(cmd)
 			cmd.Stderr = &prefixedLogWriter{prefix: "[go2rtc] "}
 			m.mu.Lock()
 			m.go2rtcCmd = cmd

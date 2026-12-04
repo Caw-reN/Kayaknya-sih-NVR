@@ -359,7 +359,6 @@ export const LiveStreamTile: React.FC<LiveStreamTileProps> = ({
       }
       className={`group relative overflow-hidden transition-all select-none cursor-pointer flex flex-col justify-between ${
         isFullscreenView || isWallMode
-          ? 'w-full h-full rounded-none border-0 bg-black'
           ? 'w-full h-full min-h-0 min-w-0 rounded-none border-0 bg-black'
           : 'rounded-2xl bg-white border border-slate-200/90 hover:border-blue-300 shadow-xs'
       }`}
@@ -568,8 +567,6 @@ export const LiveStreamTile: React.FC<LiveStreamTileProps> = ({
             setStreamState('error');
             setTimeout(() => setRetryCount((c) => c + 1), 3500);
           }}
-          className={`relative z-10 w-full h-full ${
-            isWallMode ? 'object-cover' : 'object-contain'
           className={`${
             isWallMode || isFullscreenView ? 'absolute inset-0' : 'relative'
           } z-10 w-full h-full ${

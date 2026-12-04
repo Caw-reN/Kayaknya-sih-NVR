@@ -9,6 +9,7 @@ import (
 	"nvr-system/internal/config"
 	"nvr-system/internal/db"
 	"nvr-system/internal/media"
+	"nvr-system/internal/procutil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -291,6 +292,7 @@ func (m *Manager) recordWithFFmpegLive(
 	)
 
 	cmd := exec.CommandContext(segCtx, m.cfg.FFmpegBinary, args...)
+	procutil.HideWindow(cmd)
 	if err := cmd.Start(); err != nil {
 		return 0, err
 	}

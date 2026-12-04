@@ -13,6 +13,7 @@ import (
 	"nvr-system/internal/config"
 	"nvr-system/internal/db"
 	"nvr-system/internal/media"
+	"nvr-system/internal/procutil"
 	"os"
 	"os/exec"
 	"regexp"
@@ -368,6 +369,7 @@ func (m *Manager) runFFmpegMotion(ctx context.Context, cam db.Camera) {
 	}
 
 	cmd := exec.CommandContext(ctx, m.cfg.FFmpegBinary, args...)
+	procutil.HideWindow(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return

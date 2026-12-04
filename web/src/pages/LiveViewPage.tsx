@@ -498,7 +498,6 @@ export const LiveViewPage: React.FC<LiveViewPageProps> = ({
                   return (
                     <div
                       key={`wall_${cam.id}`}
-                      className="w-full h-full overflow-hidden border border-black/80"
                       className="w-full h-full min-h-0 min-w-0 overflow-hidden border border-black/80"
                     >
                       <LiveStreamTile

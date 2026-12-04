@@ -11,8 +11,8 @@ interface LoginPageProps {
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('admin123');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -91,33 +91,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               {loading ? 'Memverifikasi...' : 'Masuk ke Dashboard'}
             </Button>
           </form>
-
-          <div className="mt-6 pt-4 border-t border-border/70 flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>Akun Default:</span>
-            <div className="space-x-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setUsername('admin');
-                  setPassword('admin123');
-                }}
-                className="text-primary font-semibold hover:underline"
-              >
-                Admin (admin/admin123)
-              </button>
-              <span>•</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setUsername('viewer');
-                  setPassword('viewer123');
-                }}
-                className="text-foreground font-semibold hover:underline"
-              >
-                Viewer (viewer/viewer123)
-              </button>
-            </div>
-          </div>
         </CardContent>
       </Card>
     </div>

@@ -108,7 +108,6 @@ func (m *Manager) GetDiskStats() DiskStats {
 	if total >= free {
 		used = total - free
 	}
-	nvrUsed := calculateDirSize(storagePath)
 	nvrUsed := m.db.GetTotalRecordingBytes()
 	pct := 0.0
 	if total > 0 {
@@ -202,15 +201,4 @@ func (m *Manager) BrowseDirectory(rawDir string) (*BrowseResult, error) {
 		ParentPath:  parent,
 		Directories: dirs,
 	}, nil
-}
-
-func calculateDirSize(root string) uint64 {
-	var size uint64
-	_ = filepath.Walk(root, func(_ string, info os.FileInfo, err error) error {
-		if err == nil && info != nil && !info.IsDir() {
-			size += uint64(info.Size())
-		}
-		return nil
-	})
-	return size
 }

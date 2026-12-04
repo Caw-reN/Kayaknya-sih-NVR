@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"net/http/httputil"
@@ -59,8 +60,12 @@ func NewServer(
 	}
 }
 
-func (s *Server) Router(staticDir string) http.Handler {
+func (s *Server) Router(staticDir string, embeddedUI ...fs.FS) http.Handler {
 	mux := http.NewServeMux()
+	var webFS fs.FS
+	if len(embeddedUI) > 0 {
+		webFS = embeddedUI[0]
+	}
 
 	// Auth endpoints
 	mux.HandleFunc("/api/auth/login", s.handleLogin)
@@ -118,33 +123,83 @@ func (s *Server) Router(staticDir string) http.Handler {
 	}
 
 	// Static SPA fallback with Gzip compression & immutable asset caching
+	// Serves from disk staticDir if present (dev), otherwise falls back to embedded fs.FS (standalone Windows exe)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "endpoint not found"})
 			return
 		}
-		if staticDir == "" {
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("NVR API Server Running"))
-			return
+		isHashedAsset := strings.HasPrefix(r.URL.Path, "/assets/")
+
+		// 1. Prefer disk web/dist when available (e.g. during development)
+		if staticDir != "" {
+			cleanPath := filepath.Clean(r.URL.Path)
+			target := filepath.Join(staticDir, cleanPath)
+			if info, err := os.Stat(target); err == nil && !info.IsDir() {
+				serveStaticCompressed(w, r, target, isHashedAsset)
+				return
+			}
+			indexFile := filepath.Join(staticDir, "index.html")
+			if _, err := os.Stat(indexFile); err == nil {
+				serveStaticCompressed(w, r, indexFile, false)
+				return
+			}
 		}
-		cleanPath := filepath.Clean(r.URL.Path)
-		target := filepath.Join(staticDir, cleanPath)
-		if info, err := os.Stat(target); err == nil && !info.IsDir() {
-			isHashedAsset := strings.HasPrefix(r.URL.Path, "/assets/")
-			serveStaticCompressed(w, r, target, isHashedAsset)
-			return
+
+		// 2. Serve from embedded web/dist inside single-binary nvr.exe
+		if webFS != nil {
+			relPath := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.URL.Path)), "/")
+			if relPath == "" || relPath == "." {
+				relPath = "index.html"
+			}
+			if info, err := fs.Stat(webFS, relPath); err == nil && !info.IsDir() {
+				serveEmbeddedCompressed(w, r, webFS, relPath, isHashedAsset)
+				return
+			}
+			if _, err := fs.Stat(webFS, "index.html"); err == nil {
+				serveEmbeddedCompressed(w, r, webFS, "index.html", false)
+				return
+			}
 		}
-		indexFile := filepath.Join(staticDir, "index.html")
-		if _, err := os.Stat(indexFile); err == nil {
-			serveStaticCompressed(w, r, indexFile, false)
-			return
-		}
+
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("NVR API Server Running (Build web frontend into web/dist)"))
 	})
 
 	return corsMiddleware(mux)
+}
+
+func serveEmbeddedCompressed(w http.ResponseWriter, r *http.Request, fsys fs.FS, relPath string, immutable bool) {
+	if immutable {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+
+	data, err := fs.ReadFile(fsys, relPath)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	ext := strings.ToLower(filepath.Ext(relPath))
+	if ctype := mime.TypeByExtension(ext); ctype != "" {
+		w.Header().Set("Content-Type", ctype)
+	}
+
+	compressible := ext == ".js" || ext == ".css" || ext == ".html" || ext == ".svg" || ext == ".json"
+	if compressible && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") && r.Method == http.MethodGet {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Vary", "Accept-Encoding")
+		w.WriteHeader(http.StatusOK)
+		gz := gzip.NewWriter(w)
+		defer gz.Close()
+		_, _ = gz.Write(data)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 func serveStaticCompressed(w http.ResponseWriter, r *http.Request, filePath string, immutable bool) {

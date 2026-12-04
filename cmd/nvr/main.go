@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"log"
 	"net/http"
 	"nvr-system/internal/api"
@@ -11,14 +12,37 @@ import (
 	"nvr-system/internal/motion"
 	"nvr-system/internal/recorder"
 	"nvr-system/internal/storage"
+	"nvr-system/web"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 )
 
+func setupLogging(logPath string) *os.File {
+	if logPath == "" {
+		return nil
+	}
+	_ = os.MkdirAll(filepath.Dir(logPath), 0755)
+	// Rotate log file automatically if it grows beyond 10 MB
+	if info, err := os.Stat(logPath); err == nil && info.Size() > 10*1024*1024 {
+		_ = os.Remove(logPath + ".old")
+		_ = os.Rename(logPath, logPath+".old")
+	}
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return nil
+	}
+	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	return f
+}
+
 func main() {
 	cfg := config.Load()
+
+	if logFile := setupLogging(cfg.LogPath); logFile != nil {
+		defer logFile.Close()
+	}
 
 	database, err := db.Open(cfg.DBPath)
 	if err != nil {
@@ -34,7 +58,6 @@ func main() {
 	}
 
 	mediaMgr := media.NewManager(cfg, database)
-
 	recMgr := recorder.NewManager(cfg, database)
 	motMgr := motion.NewManager(cfg, database)
 	storeMgr := storage.NewManager(cfg, database)
@@ -47,13 +70,13 @@ func main() {
 	storeMgr.StartRetentionWorker(stopCh)
 	backupMgr.Start(stopCh)
 
-	cwd, _ := os.Getwd()
-	staticDir := filepath.Join(cwd, "web", "dist")
+	staticDir := filepath.Join(cfg.AppDir, "web", "dist")
+	embeddedUI := web.DistFS()
 
 	srv := api.NewServer(cfg, database, mediaMgr, recMgr, motMgr, storeMgr, backupMgr)
 	addr := ":" + cfg.Port
-	log.Printf("[nvr] Lightweight Web NVR Server starting on http://localhost%s", addr)
-	log.Printf("[nvr] Storage directory: %s", cfg.GetStoragePath())
+	log.Printf("[nvr] LiteNVR Server starting on http://localhost%s", addr)
+	log.Printf("[nvr] Data directory: %s | Storage directory: %s", cfg.DataDir, cfg.GetStoragePath())
 	log.Printf("[nvr] Default accounts -> Admin: admin / admin123 | Viewer: viewer / viewer123")
 
 	go func() {
@@ -66,8 +89,7 @@ func main() {
 		os.Exit(0)
 	}()
 
-	if err := http.ListenAndServe(addr, srv.Router(staticDir)); err != nil {
+	if err := http.ListenAndServe(addr, srv.Router(staticDir, embeddedUI)); err != nil {
 		log.Fatalf("[nvr] HTTP server error: %v", err)
 	}
 }
-

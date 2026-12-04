@@ -11,6 +11,7 @@ import (
 	"nvr-system/internal/config"
 	"nvr-system/internal/db"
 	"nvr-system/internal/media"
+	"nvr-system/internal/procutil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -158,6 +159,12 @@ func (m *Manager) IsRcloneInstalled() bool {
 	return ok
 }
 
+func hiddenCmd(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	procutil.HideWindow(cmd)
+	return cmd
+}
+
 func (m *Manager) RcloneVersion() string {
 	bin, ok := m.resolveRcloneBin()
 	if !ok {
@@ -165,7 +172,7 @@ func (m *Manager) RcloneVersion() string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "version").Output()
+	out, err := hiddenCmd(ctx, bin, "version").Output()
 	if err != nil {
 		return ""
 	}
@@ -186,7 +193,7 @@ func (m *Manager) IsConnected() bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "listremotes", "--config", m.cfg.RcloneConfig).Output()
+	out, err := hiddenCmd(ctx, bin, "listremotes", "--config", m.cfg.RcloneConfig).Output()
 	if err != nil {
 		return false
 	}
@@ -299,7 +306,7 @@ func (m *Manager) StartAuth() (AuthState, error) {
 	m.CancelAuth()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	cmd := exec.CommandContext(ctx, bin, "authorize", "drive", "--auth-no-open-browser")
+	cmd := hiddenCmd(ctx, bin, "authorize", "drive", "--auth-no-open-browser")
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -422,9 +429,9 @@ func (m *Manager) SaveManualToken(rawToken string) error {
 	defer cancel()
 
 	// Remove existing remote first if present, then recreate cleanly
-	_ = exec.CommandContext(ctx, bin, "config", "delete", remoteName, "--config", m.cfg.RcloneConfig).Run()
+	_ = hiddenCmd(ctx, bin, "config", "delete", remoteName, "--config", m.cfg.RcloneConfig).Run()
 
-	cmd := exec.CommandContext(ctx, bin,
+	cmd := hiddenCmd(ctx, bin,
 		"config", "create", remoteName, "drive",
 		"scope", "drive",
 		"token", tokenJSON,
@@ -451,7 +458,7 @@ func (m *Manager) Disconnect() error {
 	if ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = exec.CommandContext(ctx, bin, "config", "delete", remoteName, "--config", m.cfg.RcloneConfig).Run()
+		_ = hiddenCmd(ctx, bin, "config", "delete", remoteName, "--config", m.cfg.RcloneConfig).Run()
 	}
 	_ = m.db.SetSetting("gdrive_enabled", "false")
 	m.invalidateQuotaCache()
@@ -489,7 +496,7 @@ func (m *Manager) GetDriveQuota(force bool) (*DriveQuota, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "about", remoteName+":", "--json", "--config", m.cfg.RcloneConfig).Output()
+	out, err := hiddenCmd(ctx, bin, "about", remoteName+":", "--json", "--config", m.cfg.RcloneConfig).Output()
 	if err != nil {
 		return nil, fmt.Errorf("gagal mengecek kuota Drive: %w", err)
 	}
@@ -732,7 +739,7 @@ func (m *Manager) mergeAndUploadWindow(
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := hiddenCmd(ctx, bin, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -792,7 +799,7 @@ func (m *Manager) RunRetentionCleanupNow() (int64, error) {
 	defer cancel()
 
 	// Permanently delete files older than retention_days so they don't linger in Google Drive Trash
-	delCmd := exec.CommandContext(ctx, bin,
+	delCmd := hiddenCmd(ctx, bin,
 		"delete", remoteRoot,
 		"--min-age", fmt.Sprintf("%dd", days),
 		"--drive-use-trash=false",
@@ -809,7 +816,7 @@ func (m *Manager) RunRetentionCleanupNow() (int64, error) {
 	}
 
 	// Clean up empty old date directories while preserving the root backup folder
-	_ = exec.CommandContext(ctx, bin,
+	_ = hiddenCmd(ctx, bin,
 		"rmdirs", remoteRoot,
 		"--leave-root",
 		"--config", m.cfg.RcloneConfig,

@@ -2,6 +2,7 @@
 /nvr
 /nvr.exe
 /bin/
+/dist-installer/
 *.exe
 *.dll
 *.so
