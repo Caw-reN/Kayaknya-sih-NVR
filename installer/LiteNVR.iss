@@ -2,7 +2,7 @@
 ; Builds a single Next -> Next -> Finish Setup .exe with embedded UI, go2rtc, and rclone.
 
 #define MyAppName "LiteNVR"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.1"
 #define MyAppPublisher "LiteNVR"
 #define MyAppURL "https://github.com/Caw-reN/Kayaknya-sih-NVR"
 

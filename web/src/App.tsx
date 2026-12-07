@@ -109,7 +109,7 @@ export const App: React.FC = () => {
                 <div className="text-sm font-bold text-foreground leading-tight flex items-center gap-1.5">
                   LiteNVR
                   <Badge variant="default" className="px-1.5 py-0 text-[10px] font-mono rounded-md">
-                    v1.0
+                    v1.0.1
                   </Badge>
                 </div>
                 <div className="text-[11px] text-muted-foreground hidden sm:block">

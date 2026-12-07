@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -141,12 +142,22 @@ func (m *Manager) runGo2RTCPFrameMotion(ctx context.Context, cam db.Camera) {
 	baseURL := strings.TrimRight(m.cfg.Go2RTCURL, "/")
 	streamURL := fmt.Sprintf("%s/api/stream.mp4?src=%s", baseURL, url.QueryEscape(streamName))
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	defer streamCancel()
+
+	// Use a dedicated HTTP client with response header timeout so initial connect cannot hang forever
+	client := &http.Client{
+		Transport: &http.Transport{
+			ResponseHeaderTimeout: 15 * time.Second,
+		},
+	}
+
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, streamURL, nil)
 	if err != nil {
 		return
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return
 	}
@@ -155,6 +166,35 @@ func (m *Manager) runGo2RTCPFrameMotion(ctx context.Context, cam db.Camera) {
 	if resp.StatusCode != http.StatusOK {
 		return
 	}
+
+	// Anti-stall watchdog: if go2rtc stops delivering frames for > 20s (e.g. silent camera RTSP hiccup),
+	// force-close resp.Body so io.ReadFull immediately unblocks and the worker reconnects cleanly.
+	var lastActivityUnix int64
+	atomic.StoreInt64(&lastActivityUnix, time.Now().Unix())
+	watchdogDone := make(chan struct{})
+	defer close(watchdogDone)
+
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-watchdogDone:
+				return
+			case <-streamCtx.Done():
+				_ = resp.Body.Close()
+				return
+			case <-ticker.C:
+				last := atomic.LoadInt64(&lastActivityUnix)
+				if time.Now().Unix()-last > 20 {
+					log.Printf("[motion] cam %d sub-stream stalled (>20s without frames) — reconnecting...", cam.ID)
+					streamCancel()
+					_ = resp.Body.Close()
+					return
+				}
+			}
+		}
+	}()
 
 	log.Printf("[motion] cam %d started lightweight Pure-Go sub-stream motion detector (sensitivity=%.2f)",
 		cam.ID, cam.MotionSensitivity)
@@ -168,23 +208,26 @@ func (m *Manager) runGo2RTCPFrameMotion(ctx context.Context, cam db.Camera) {
 	}
 
 	var (
-		headerBuf        [8]byte
-		windowSum        int64
-		windowCount      int64
-		windowStart      = time.Now()
-		warmupSeconds    = 0
-		baseline         = 0.0
-		consecutiveHits  = 0
-		lastEventEnd     time.Time
-		lastTrackID      uint32
-		lastIsPFrame     bool
-		expectingMdat    bool
+		headerBuf       [8]byte
+		videoTrackID    uint32 = 1 // auto-updated from moov box if audio/video tracks swap
+		windowSum       int64
+		windowCount     int64
+		windowStart     = time.Now()
+		warmupSeconds   = 0
+		baseline        = 0.0
+		consecutiveHits = 0
+		lastEventEnd    time.Time
+		lastTrackID     uint32
+		lastIsPFrame    bool
+		expectingMdat   bool
 	)
 
 	for {
 		if _, err := io.ReadFull(resp.Body, headerBuf[:]); err != nil {
 			return
 		}
+		atomic.StoreInt64(&lastActivityUnix, time.Now().Unix())
+
 		boxSize := int64(binary.BigEndian.Uint32(headerBuf[0:4]))
 		boxType := string(headerBuf[4:8])
 		if boxSize < 8 {
@@ -193,6 +236,23 @@ func (m *Manager) runGo2RTCPFrameMotion(ctx context.Context, cam db.Camera) {
 		payloadSize := boxSize - 8
 
 		switch boxType {
+		case "moov":
+			if payloadSize > 256*1024 {
+				if _, err := io.CopyN(io.Discard, resp.Body, payloadSize); err != nil {
+					return
+				}
+				expectingMdat = false
+				continue
+			}
+			moovBody := make([]byte, payloadSize)
+			if _, err := io.ReadFull(resp.Body, moovBody); err != nil {
+				return
+			}
+			if detected := parseMoovVideoTrackID(moovBody); detected > 0 {
+				videoTrackID = detected
+			}
+			expectingMdat = false
+
 		case "moof":
 			if payloadSize > 64*1024 {
 				if _, err := io.CopyN(io.Discard, resp.Body, payloadSize); err != nil {
@@ -214,7 +274,7 @@ func (m *Manager) runGo2RTCPFrameMotion(ctx context.Context, cam db.Camera) {
 			if _, err := io.CopyN(io.Discard, resp.Body, payloadSize); err != nil {
 				return
 			}
-			if expectingMdat && lastTrackID == 1 && lastIsPFrame && payloadSize > 0 {
+			if expectingMdat && lastTrackID == videoTrackID && lastIsPFrame && payloadSize > 0 {
 				windowSum += payloadSize
 				windowCount++
 			}
@@ -245,7 +305,9 @@ func (m *Manager) runGo2RTCPFrameMotion(ctx context.Context, cam db.Camera) {
 				} else if baseline > 0 {
 					ratio := avgBytes / baseline
 
-					if ratio >= surgeMultiplier && avgBytes > 300 {
+					// Require meaningful surge ratio + at least 120B frame & 80B delta above quiet baseline
+					// (catches quiet low-bitrate rooms like Server room while still ignoring tiny OSD clock ticks)
+					if ratio >= surgeMultiplier && avgBytes >= 120 && (avgBytes-baseline) >= 80 {
 						consecutiveHits++
 						// Require 2 consecutive seconds of elevated P-frame activity to ignore flicker
 						if consecutiveHits >= 2 && now.After(lastEventEnd) {
@@ -297,6 +359,62 @@ func (m *Manager) runGo2RTCPFrameMotion(ctx context.Context, cam db.Camera) {
 			}
 		}
 	}
+}
+
+// parseMoovVideoTrackID inspects the MP4 moov box to find the track_id whose mdia/hdlr handler is "vide".
+func parseMoovVideoTrackID(moovBody []byte) uint32 {
+	pos := 0
+	for pos+8 <= len(moovBody) {
+		sz := int(binary.BigEndian.Uint32(moovBody[pos : pos+4]))
+		tp := string(moovBody[pos+4 : pos+8])
+		if sz < 8 || pos+sz > len(moovBody) {
+			break
+		}
+		if tp == "trak" {
+			trak := moovBody[pos+8 : pos+sz]
+			var tid uint32
+			var isVideo bool
+			tpos := 0
+			for tpos+8 <= len(trak) {
+				tsz := int(binary.BigEndian.Uint32(trak[tpos : tpos+4]))
+				ttp := string(trak[tpos+4 : tpos+8])
+				if tsz < 8 || tpos+tsz > len(trak) {
+					break
+				}
+				tbox := trak[tpos : tpos+tsz]
+				if ttp == "tkhd" && len(tbox) >= 24 {
+					version := tbox[8]
+					if version == 1 && len(tbox) >= 32 {
+						tid = binary.BigEndian.Uint32(tbox[28:32])
+					} else {
+						tid = binary.BigEndian.Uint32(tbox[20:24])
+					}
+				} else if ttp == "mdia" {
+					mdia := tbox[8:]
+					mpos := 0
+					for mpos+8 <= len(mdia) {
+						msz := int(binary.BigEndian.Uint32(mdia[mpos : mpos+4]))
+						mtp := string(mdia[mpos+4 : mpos+8])
+						if msz < 8 || mpos+msz > len(mdia) {
+							break
+						}
+						if mtp == "hdlr" && msz >= 20 {
+							if string(mdia[mpos+16:mpos+20]) == "vide" {
+								isVideo = true
+							}
+						}
+						mpos += msz
+					}
+				}
+				tpos += tsz
+			}
+			if isVideo && tid > 0 {
+				return tid
+			}
+		}
+		pos += sz
+	}
+	return 0
 }
 
 func parseMoofTrackAndKeyframe(moofBody []byte) (trackID uint32, isKeyframe bool) {

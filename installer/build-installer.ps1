@@ -1,4 +1,4 @@
-# Build LiteNVR Windows Setup Installer (LiteNVR-Setup-1.0.0.exe)
+# Build LiteNVR Windows Setup Installer (LiteNVR-Setup-1.0.1.exe)
 # Usage: powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1
 
 $ErrorActionPreference = "Stop"
@@ -27,7 +27,7 @@ go build -tags embedui -ldflags "-H=windowsgui -s -w" -o $stagedExe ./cmd/nvr
 if ($LASTEXITCODE -ne 0) { throw "Go build failed" }
 Write-Host ("Built standalone nvr.exe ({0:N2} MB)" -f ((Get-Item $stagedExe).Length / 1MB)) -ForegroundColor Green
 
-Write-Host "=== [4/4] Compiling Inno Setup Installer (LiteNVR-Setup-1.0.0.exe) ===" -ForegroundColor Cyan
+Write-Host "=== [4/4] Compiling Inno Setup Installer (LiteNVR-Setup-1.0.1.exe) ===" -ForegroundColor Cyan
 $isccCandidates = @(
     "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe",
     "C:\Program Files\Inno Setup 7\ISCC.exe",
@@ -44,6 +44,6 @@ Write-Host "Using compiler: $iscc"
 & $iscc (Join-Path $root "installer\LiteNVR.iss")
 if ($LASTEXITCODE -ne 0) { throw "ISCC compilation failed" }
 
-$outExe = Join-Path $root "dist-installer\LiteNVR-Setup-1.0.0.exe"
+$outExe = Join-Path $root "dist-installer\LiteNVR-Setup-1.0.1.exe"
 Write-Host ("=== DONE! Installer ready: {0} ({1:N2} MB) ===" -f $outExe, ((Get-Item $outExe).Length / 1MB)) -ForegroundColor Green
 

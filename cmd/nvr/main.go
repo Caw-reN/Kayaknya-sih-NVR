@@ -19,6 +19,19 @@ import (
 	"syscall"
 )
 
+// bestEffortMultiWriter writes to every destination without aborting if one fails
+// (critical on Windows -H=windowsgui builds where os.Stderr has no console handle).
+type bestEffortMultiWriter struct {
+	writers []io.Writer
+}
+
+func (w *bestEffortMultiWriter) Write(p []byte) (int, error) {
+	for _, dst := range w.writers {
+		_, _ = dst.Write(p)
+	}
+	return len(p), nil
+}
+
 func setupLogging(logPath string) *os.File {
 	if logPath == "" {
 		return nil
@@ -33,7 +46,7 @@ func setupLogging(logPath string) *os.File {
 	if err != nil {
 		return nil
 	}
-	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	log.SetOutput(&bestEffortMultiWriter{writers: []io.Writer{f, os.Stderr}})
 	return f
 }
 
